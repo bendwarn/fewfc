@@ -34,7 +34,8 @@ test('限時房在重連後沿用原期限，伺服器會替斷線的逾時隊�
 
     await expect(host.getByRole('timer', { name: '剩餘操作時間' })).toBeVisible()
     const pouch = waitForGameCommand(host, action => action.type === 'chooseInitialPouch')
-    await host.getByRole('dialog', { name: '選擇初始錦囊' }).getByRole('button').first().click()
+    await host.getByRole('dialog', { name: '選擇初始錦囊' })
+      .getByRole('button', { name: /作為初始錦囊/ }).first().click()
     const chosen = await pouch
     expect(chosen.ok).toBe(true)
     expect(chosen.data?.operationClock?.players).toEqual([guestPlayer])
