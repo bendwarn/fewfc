@@ -103,6 +103,7 @@ test('exhaustively presents the remaining typed action-detail vocabulary', () =>
 
   expect(presentation).toContain('捨棄所選牌。')
   expect(presentation).toContain('結算主效果後，可捨棄一張金或土屬性的手牌。')
+  expect(presentation).toContain('本回合將指定的一張木或火行手牌提升 2 級（最高 5 級），該牌限用於基礎規則陣法。')
   expect(presentation).toContain('隨機檢視下家 2 張手牌。')
   expect(presentation).toContain('下位玩家下次回合選擇並執行一個曲調主效果。')
   expect(presentation).toContain('本局剩餘 0/1 次使用。')

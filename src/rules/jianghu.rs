@@ -1317,7 +1317,7 @@ pub(crate) fn effective_ability_summaries(
                 Some("天陽罡：亮出木／火行牌，一輪內受到木、火行傷害減半")
             }
             "jianghu:blazing-yang-art" => {
-                Some("烈陽訣：指定木／火行牌本回合施展基礎陣法時等級＋２")
+                Some("烈陽訣：一張木或火行手牌本回合等級＋２（最高５級），該牌限用於基礎規則陣法")
             }
             "jianghu:pure-yang-force" => Some("純陽勁：五流歸一及其複製效果點數＋１５"),
             "jianghu:divine-yang-aura" => Some("神陽罡：天陽罡不需亮牌且常駐"),

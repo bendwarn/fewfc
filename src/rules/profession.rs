@@ -1,6 +1,6 @@
 use crate::domain::{
-    CONFLUENCE_GENERATION_MODULE_ID, DARK_GLIMMER_MODULE_ID, GameState, HERO_SCHOOLS_MODULE_ID,
-    JIANGHU_MODULE_ID, PlayerId, ProfessionId, RuleModuleId,
+    CONFLUENCE_GENERATION_MODULE_ID, CardInstanceId, DARK_GLIMMER_MODULE_ID, GameState,
+    HERO_SCHOOLS_MODULE_ID, JIANGHU_MODULE_ID, PlayerId, ProfessionId, RuleModuleId,
 };
 use std::collections::HashSet;
 
@@ -68,7 +68,7 @@ pub(crate) fn playable_profession_changes(
     player: &crate::domain::PlayerId,
     cards: &[crate::domain::CardInstanceId],
 ) -> crate::domain::GameResult<Vec<crate::rules::ProfessionChangeCandidate>> {
-    if !ordinary_profession_change_is_permitted(state, player) {
+    if !ordinary_profession_change_is_permitted(state, player, cards) {
         return Ok(Vec::new());
     }
     let mut candidates = crate::rules::hero::playable_profession_changes(state, player, cards)?;
@@ -90,7 +90,7 @@ pub(crate) fn validate_profession_change(
     target: &ProfessionId,
     cards: &[crate::domain::CardInstanceId],
 ) -> crate::domain::GameResult<()> {
-    if !ordinary_profession_change_is_permitted(state, player) {
+    if !ordinary_profession_change_is_permitted(state, player, cards) {
         return Err(crate::domain::GameError::Validation(
             crate::domain::ValidationError::ProfessionChangePatternMismatch {
                 profession: target.clone(),
@@ -128,7 +128,18 @@ pub(crate) fn validate_profession_change(
     }
 }
 
-fn ordinary_profession_change_is_permitted(state: &GameState, player: &PlayerId) -> bool {
+fn ordinary_profession_change_is_permitted(
+    state: &GameState,
+    player: &PlayerId,
+    cards: &[CardInstanceId],
+) -> bool {
+    if state.prepared_profession_abilities.iter().any(|prepared| {
+        &prepared.player == player
+            && prepared.prepared_on_turn == state.turn_number
+            && cards.contains(&prepared.card)
+    }) {
+        return false;
+    }
     if crate::rules::pouch::profession_is_suppressed(state, player) {
         return true;
     }

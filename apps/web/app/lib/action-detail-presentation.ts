@@ -76,7 +76,7 @@ function presentProfessionAbilityEffect(effect: ProfessionAbilityEffect): string
     }
     case 'applyYangAura': return '獲得一輪內木、火行攻擊傷害減半的狀態'
     case 'prepareFormationDrawBonus': return '本回合合格攻擊時取得抽牌＋1'
-    case 'prepareCardWithLevelBonus': return `使指定牌本回合等級＋${effect.amount}（最高${effect.maximum}）`
+    case 'prepareCardWithLevelBonus': return `本回合將指定的一張木或火行手牌提升 ${effect.amount} 級（最高 ${effect.maximum} 級），該牌限用於基礎規則陣法`
     case 'prepareMeteorEffect': return '使本回合陣法觸發流星效果'
     case 'drawTwoThenReturnOne': return '抽兩張牌後選擇一張放回牌組頂'
     case 'retrievePreviousPlayerDiscardForProfessionUse': return '取得上家可回收棄牌，且本回合限用於轉職或可適用的職業陣法'

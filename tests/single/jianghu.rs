@@ -1,10 +1,10 @@
 use fewfc::application::{advance_automatic, apply_event, handle_command};
 use fewfc::domain::{
-    CardInstanceId, Command, Element, FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameEvent, GameOutcome,
-    GameState, GameStatus, HERO_SCHOOLS_MODULE_ID, JIANGHU_MODULE_ID, JianghuState,
+    CardInstanceId, Command, Element, FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameError, GameEvent,
+    GameOutcome, GameState, GameStatus, HERO_SCHOOLS_MODULE_ID, JIANGHU_MODULE_ID, JianghuState,
     JianghuStateKind, Phase, Player, PlayerId, PlayerProfession, PlayerSpirit, ProfessionId,
     RuleModuleId, SPIRIT_MODULE_ID, STAR_MODULE_ID, SpiritKind, StatusDuration, StatusEffect,
-    StatusExpiryTiming, StatusOwner, TeamId,
+    StatusExpiryTiming, StatusOwner, TeamId, ValidationError,
 };
 use fewfc::public_view::{Viewer, state_for};
 use fewfc::rules::{OfficialRules, PlayableAction};
@@ -169,6 +169,116 @@ fn jianghu_profession_changes_use_the_published_patterns() {
         PlayableAction::ChangeProfession(candidate)
             if candidate.profession_id == ProfessionId::new("jianghu:swordsman")
     )));
+}
+
+#[test]
+fn blazing_yang_card_is_limited_to_base_formations_for_the_turn() {
+    let p1 = PlayerId::new("p1");
+    let p2 = PlayerId::new("p2");
+    let mut record = play::start_with_reserves(
+        jianghu_setup(),
+        &[&[1, 27, 63], &[]],
+        &[&[31, 34, 35, 70], &[]],
+    );
+    play::change(&mut record, &p1, "first-wanderer", &[1]);
+    advance_jianghu_round(&mut record, &p1, &p2);
+    play::change(&mut record, &p1, "jianghu:qi-cultivator", &[27, 63]);
+    advance_jianghu_round(&mut record, &p1, &p2);
+
+    let wood_four = CardInstanceId::new(31);
+    assert_eq!(
+        record
+            .state()
+            .card_level_for(&p1, wood_four)
+            .unwrap()
+            .value(),
+        4
+    );
+    record
+        .handle(Command::ActivateProfessionAbility {
+            player: p1.clone(),
+            ability_id: "jianghu:blazing-yang-art".to_string(),
+            cards: vec![wood_four],
+            target_card: Some(wood_four),
+            declared_element: None,
+            declared_level: None,
+        })
+        .unwrap();
+    assert_eq!(
+        record
+            .state()
+            .card_level_for(&p1, wood_four)
+            .unwrap()
+            .value(),
+        5
+    );
+
+    let grandmaster = ProfessionId::new("jianghu:qi-grandmaster");
+    for cards in [play::ids(&[31, 70]), play::ids(&[31, 34, 70])] {
+        let actions = OfficialRules::new()
+            .playable_actions(record.state(), &p1, &cards)
+            .unwrap();
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, PlayableAction::ChangeProfession(_)))
+        );
+        assert!(!actions.iter().any(|action| matches!(action, PlayableAction::PerformFormation(candidate) if candidate.formation_id == "void-reversion")));
+        assert!(matches!(
+            record.handle(Command::ChangeProfession {
+                player: p1.clone(),
+                profession: grandmaster.clone(),
+                cards,
+            }),
+            Err(GameError::Validation(ValidationError::ProfessionChangePatternMismatch { profession }))
+                if profession == grandmaster
+        ));
+    }
+
+    let mut changing_with_other_cards = record.clone();
+    play::change(
+        &mut changing_with_other_cards,
+        &p1,
+        "jianghu:qi-grandmaster",
+        &[34, 70],
+    );
+    advance_jianghu_round(&mut changing_with_other_cards, &p1, &p2);
+    assert_eq!(
+        changing_with_other_cards
+            .state()
+            .card_level_for(&p1, wood_four)
+            .unwrap()
+            .value(),
+        4
+    );
+    play::assert_replay(&changing_with_other_cards);
+
+    let mut performing_with_other_cards = record.clone();
+    let events = play::perform(
+        &mut performing_with_other_cards,
+        &p1,
+        "void-reversion",
+        &[34, 35, 70],
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, GameEvent::VoidReversionResolved { .. }))
+    );
+    assert!(
+        performing_with_other_cards
+            .state()
+            .hand(&p1)
+            .unwrap()
+            .contains(&wood_four)
+    );
+    play::assert_replay(&performing_with_other_cards);
+
+    let events = play::perform(&mut record, &p1, "wood-strike", &[31]);
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::AttackResolved { point_breakdown, .. } if point_breakdown.base_points == 9
+    )));
+    play::assert_replay(&record);
 }
 
 #[test]
