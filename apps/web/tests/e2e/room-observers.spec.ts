@@ -1,5 +1,6 @@
-import { waitForGameCommand } from './realtime-helpers'
+import { roomStateFrames, waitForGameCommand } from './realtime-helpers'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import type { GameRoomMetadata } from '../../shared/game-room'
 import { gotoAppRoute, signInAnonymously } from './fixtures'
 
 async function json(context: BrowserContext, path: string, data?: unknown) {
@@ -45,17 +46,21 @@ test('full and active rooms admit observers, skip offline FIFO entries, and prom
     ])
     await expect(observerPage.getByRole('button', { name: '離開觀戰' })).toBeVisible()
     await expect(observerPage.getByText('觀戰者（依候補順序）')).toBeVisible()
+    await expect.poll(() => roomStateFrames(observerPage).some(({ metadata }) =>
+      metadata.observers.some(observer => observer.userId === connectedObserverId && observer.connected),
+    )).toBe(true)
 
-    // 第一位候補離線時會被略過，下一位在線觀戰者取得空席。
-    expect((await json(guest!, `/api/games/${gameId}/leave`, {})).response.ok()).toBe(true)
+    // 先讓客人的房間連線就緒，再用離房操作結束該分頁的房間流程。
+    await expect(guestPage.getByRole('button', { name: '準備 →' })).toBeEnabled()
+    await guestPage.getByRole('button', { name: '離開', exact: true }).click()
+    await expect(guestPage).toHaveURL(/\/rooms$/)
     await expect(observerPage.getByRole('button', { name: '準備 →' })).toBeVisible()
     await expect(observerPage.getByText('已補為玩家，請準備')).toBeVisible()
     const promoted = await json(connectedObserver!, `/api/games/${gameId}`)
-    const metadata = promoted.body.metadata as { members: Array<{ userId: string, ready: boolean }>, observers: unknown[] }
+    const metadata = promoted.body.metadata as GameRoomMetadata
     expect(metadata.members).toHaveLength(2)
     expect(metadata.members.find(member => member.userId === connectedObserverId)?.ready).toBe(false)
-    expect(metadata.observers).toHaveLength(1)
-    expect((metadata.observers as Array<{ userId: string }>)[0]?.userId).toBe(offlineObserverId)
+    expect(metadata.observers.map(observer => observer.userId)).toEqual([offlineObserverId])
 
     // 補位者以自己的牌組重新準備，並可正常開始此局。
     expect((await json(connectedObserver!, `/api/games/${gameId}/ready`, {})).response.ok()).toBe(true)
