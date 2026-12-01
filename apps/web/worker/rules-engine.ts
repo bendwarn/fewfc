@@ -28,7 +28,7 @@ async function instance(): Promise<FewfcWasmExports> {
   return wasmInstance.exports as FewfcWasmExports
 }
 
-export async function callRulesEngine(request: unknown): Promise<RulesEngineResult> {
+export async function callRulesEngine<T = RulesEngineResult>(request: unknown): Promise<T> {
   const wasm = await instance()
   return callJsonExport(wasm, request, wasm.fewfc_handle_request)
 }

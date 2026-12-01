@@ -692,13 +692,11 @@ fn earth_rending_waits_for_environment_and_player_answers_before_resolving() {
         "{started:#?}"
     );
 
-    let environment = answer_record_choice(
-        &mut record,
-        &p1,
-        ChoiceAnswer::Environment {
-            environment: Element::Fire,
-        },
-    );
+    let environment = ChoiceAnswer::Environment {
+        environment: Element::Fire,
+    };
+    super::solo_duel::assert_choice_answer(record.state(), &p1, environment.clone());
+    let environment = answer_record_choice(&mut record, &p1, environment);
     assert!(
         environment.contains(&GameEvent::EarthRendingEnvironmentChosen {
             environment: Element::Fire
@@ -742,6 +740,7 @@ fn earth_rending_waits_for_environment_and_player_answers_before_resolving() {
     let answer = ChoiceAnswer::Cards {
         cards: vec![card(67)],
     };
+    super::solo_duel::assert_choice_answer(&recovered, &p2, answer.clone());
     let expected = answer_choice(&recovered, p2.clone(), answer.clone()).unwrap();
     let events = answer_record_choice(&mut record, &p2, answer);
     assert_eq!(events, expected);

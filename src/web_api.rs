@@ -214,6 +214,18 @@ fn handle(request: ApiRequest) -> Result<ApiResult, ApiError> {
         ApiAction::ReplayFrame { .. } | ApiAction::PublicReplayFrame { .. } => {
             unreachable!("replay frames return before record loading")
         }
+        ApiAction::ComputerDecision { player } => {
+            let player = PlayerId::new(player);
+            if viewer != Viewer::Player(player.clone()) {
+                return Err(ApiError::Message("電腦決策需要自己的玩家視角".into()));
+            }
+            let command =
+                crate::application::computer_player::choose_command(record.state(), &player)
+                    .map_err(ApiError::Message)?;
+            return Ok(ApiResult::ComputerDecision {
+                action: computer_action(command)?,
+            });
+        }
         ApiAction::Start => {
             record = GameRecord::start(
                 setup.clone(),
@@ -595,7 +607,7 @@ fn response_for(
     };
     let chain_strategy_options = viewer_player
         .as_ref()
-        .map(|player| pending_chain_strategy_options_for(record.state(), player))
+        .map(|player| OfficialRules::new().pending_chain_strategy_options(record.state(), player))
         .unwrap_or_default();
     let mut state = WebPublicGameState::from_public(
         record.public_view(viewer.clone()).map_err(ApiError::Game)?,
@@ -636,30 +648,6 @@ fn response_for(
         trusted_random_candidates: None,
         trusted_random_candidate_count: None,
     })
-}
-
-fn pending_chain_strategy_options_for(
-    state: &GameState,
-    player: &PlayerId,
-) -> Vec<WebSecretStrategyOption> {
-    let mut source_cards = match state.pending_choice.as_ref() {
-        Some(choice)
-            if &choice.player == player
-                && matches!(&choice.kind, PendingChoiceKind::Chain { .. }) =>
-        {
-            match &choice.kind {
-                PendingChoiceKind::Chain { deck_cards, .. } => deck_cards.clone(),
-                _ => unreachable!("matched Chain choice"),
-            }
-        }
-        _ => Vec::new(),
-    };
-    source_cards.sort();
-    source_cards.dedup();
-    source_cards
-        .into_iter()
-        .flat_map(|card| crate::rules::pouch::strategy_action_options(state, player, card))
-        .collect()
 }
 
 fn replay_response_for(
@@ -779,6 +767,9 @@ struct WebSetupDeckList {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 enum ApiAction {
+    ComputerDecision {
+        player: String,
+    },
     ReplayFrame {
         step: usize,
         #[serde(default)]
@@ -889,6 +880,110 @@ enum ApiAction {
     RetrievePreviousTurnDiscard {
         player: String,
     },
+}
+
+fn computer_action(command: Command) -> Result<ApiAction, ApiError> {
+    let action = match command {
+        Command::ChooseInitialPouch { player, card } => ApiAction::ChooseInitialPouch {
+            player: player.as_str().into(),
+            card,
+        },
+        Command::TriggerSecretStrategy { player, decision } => ApiAction::TriggerSecretStrategy {
+            player: player.as_str().into(),
+            decision,
+        },
+        Command::PassAction { reason, .. } => ApiAction::PassAction { reason },
+        Command::PerformFormation {
+            player,
+            formation_id,
+            cards,
+            declared_targets,
+        } => {
+            let (
+                mut star_substitution_card,
+                mut match_option_role,
+                mut match_option_card,
+                mut match_option_slots,
+            ) = (None, None, None, None);
+            for target in declared_targets {
+                match target {
+                    TargetDecl::Card(card) if star_substitution_card.is_none() => {
+                        star_substitution_card = Some(card);
+                    }
+                    TargetDecl::FormationRole { role, card } if match_option_role.is_none() => {
+                        match_option_role = Some(role);
+                        match_option_card = Some(card);
+                    }
+                    TargetDecl::CardMultiplicity { card, slots } if match_option_role.is_none() => {
+                        match_option_role = Some("card-multiplicity".into());
+                        match_option_card = Some(card);
+                        match_option_slots = Some(slots);
+                    }
+                    _ => return Err(ApiError::Message("電腦陣法目標不符合線上命令協定".into())),
+                }
+            }
+            ApiAction::PerformFormation {
+                player: player.as_str().into(),
+                formation_id,
+                cards,
+                star_substitution_card,
+                match_option_role,
+                match_option_card,
+                match_option_slots,
+                trusted_random_cards: None,
+            }
+        }
+        Command::ChangeProfession {
+            player,
+            profession,
+            cards,
+        } => ApiAction::ChangeProfession {
+            player: player.as_str().into(),
+            profession_id: profession.as_str().into(),
+            cards,
+        },
+        Command::ActivateProfessionAbility {
+            player,
+            ability_id,
+            cards,
+            target_card,
+            declared_element,
+            declared_level,
+        } => ApiAction::ActivateProfessionAbility {
+            player: player.as_str().into(),
+            ability_id,
+            cards,
+            target_card,
+            declared_element,
+            declared_level,
+        },
+        Command::UseSpiritSkill {
+            player,
+            skill,
+            selected_card,
+            declared_level,
+        } => ApiAction::UseSpiritSkill {
+            player: player.as_str().into(),
+            skill,
+            selected_card,
+            declared_level,
+            trusted_random_cards: None,
+        },
+        Command::AnswerChoice {
+            player,
+            choice_id,
+            answer,
+        } => ApiAction::AnswerChoice {
+            player: player.as_str().into(),
+            choice_id,
+            answer,
+        },
+        Command::RetrievePreviousTurnDiscard { player } => ApiAction::RetrievePreviousTurnDiscard {
+            player: player.as_str().into(),
+        },
+        _ => return Err(ApiError::Message("電腦選擇不可夾帶可信隨機結果".into())),
+    };
+    Ok(action)
 }
 
 fn development_scenario_action(
@@ -1749,6 +1844,9 @@ fn viewer_from_request(viewer: Option<&str>) -> Viewer {
     rename_all_fields = "camelCase"
 )]
 enum ApiResult {
+    ComputerDecision {
+        action: ApiAction,
+    },
     NeedsRandomness {
         record: Vec<RecordedDecision>,
         request: PendingRandomness,
@@ -6816,7 +6914,39 @@ mod tests {
                 panic!("expected ready response, got randomness request {request:?}")
             }
             ApiResult::ReplayFrame { .. } => panic!("expected ready response, got replay frame"),
+            ApiResult::ComputerDecision { .. } => {
+                panic!("expected ready response, got computer decision")
+            }
         }
+    }
+
+    #[test]
+    fn computer_decision_uses_the_online_command_shape_without_returning_a_player_view() {
+        let request = serde_json::json!({
+            "action": { "type": "start" }, "deckSeed": "computer-dto"
+        });
+        let started: serde_json::Value =
+            serde_json::from_str(&handle_request_json(&request.to_string()).unwrap()).unwrap();
+        let record = &started["record"];
+        let pick = |viewer| {
+            serde_json::json!({
+                "action": { "type": "computerDecision", "player": "alice" },
+                "viewer": viewer, "record": record, "deckSeed": "computer-dto"
+            })
+        };
+        assert!(handle_request_json(&pick("observer").to_string()).is_err());
+        let selected: serde_json::Value =
+            serde_json::from_str(&handle_request_json(&pick("alice").to_string()).unwrap())
+                .unwrap();
+        assert_eq!(selected["type"], "computerDecision");
+        assert_eq!(selected.as_object().unwrap().len(), 2);
+        assert!(selected["action"]["formationId"].is_string());
+        let committed: serde_json::Value = serde_json::from_str(
+            &handle_request_json(&serde_json::json!({
+                "action": selected["action"], "viewer": "observer", "record": record, "deckSeed": "computer-dto"
+            }).to_string()).unwrap()
+        ).unwrap();
+        assert!(committed["record"].as_array().unwrap().len() > record.as_array().unwrap().len());
     }
 
     #[test]
@@ -7277,14 +7407,17 @@ mod tests {
             })
             .unwrap();
 
-        let chain_actions = pending_chain_strategy_options_for(record.state(), &alice);
+        let chain_actions =
+            OfficialRules::new().pending_chain_strategy_options(record.state(), &alice);
         assert!(
             chain_actions
                 .iter()
                 .any(|action| { matches!(action, WebSecretStrategyOption::SheepStealing { .. }) })
         );
         assert!(
-            pending_chain_strategy_options_for(record.state(), &PlayerId::new("bob")).is_empty(),
+            OfficialRules::new()
+                .pending_chain_strategy_options(record.state(), &PlayerId::new("bob"))
+                .is_empty(),
             "a private Chain choice must not disclose its strategy options to another player"
         );
         let response = response_for(

@@ -1,5 +1,6 @@
 //! 應用程式服務：命令處理、自動推進與回放。
 
+pub mod computer_player;
 mod game_timing;
 mod recorded_event_log;
 

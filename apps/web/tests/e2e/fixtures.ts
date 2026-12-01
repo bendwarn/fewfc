@@ -7,6 +7,7 @@ import {
   type Page,
 } from '@playwright/test'
 import type { DevelopmentScenario } from '../../shared/development-scenarios'
+import type { RoomTimeLimit } from '../../shared/game-timing'
 import { observeRoomSocket } from './realtime-helpers'
 
 const roomUrl = /\/rooms\/[0-9a-f-]+$/
@@ -160,7 +161,7 @@ export type FastTwoPlayerGame = {
 
 export type FastWaitingRoomOptions = Pick<FastTwoPlayerGameOptions,
   'roomName' | 'ruleVersion' | 'enabledRuleModules' | 'disabledRuleModules'
->
+> & { capacity?: 2 | 4; operationTimeLimitSeconds?: RoomTimeLimit }
 
 export type FastWaitingRoom = {
   context: BrowserContext
@@ -301,6 +302,8 @@ export async function setupFastWaitingRoom(
     ruleVersion = '5.16',
     enabledRuleModules,
     disabledRuleModules = [],
+    capacity = 2,
+    operationTimeLimitSeconds,
   }: FastWaitingRoomOptions = {},
 ): Promise<FastWaitingRoom> {
   const context = await browser.newContext()
@@ -319,7 +322,8 @@ export async function setupFastWaitingRoom(
         data: {
           name: roomName,
           access: 'public',
-          capacity: 2,
+          capacity,
+          operationTimeLimitSeconds,
           ruleVersion,
           enabledRuleModules: configuredRuleModules,
         },

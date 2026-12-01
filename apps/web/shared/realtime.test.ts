@@ -1,6 +1,16 @@
 import { expect, test } from 'bun:test'
 import { parseSocketRequest } from './realtime'
 
+test('room start accepts only the computer-fill option, and computer decisions stay server-side', () => {
+  const request = { type: 'request', requestId: 'start-a', operation: 'start', input: { fillWithComputers: true } } as const
+  expect(parseSocketRequest(request, 'room')).toEqual(request)
+  expect(parseSocketRequest({ ...request, input: undefined }, 'room')).toBeDefined()
+  expect(parseSocketRequest({ ...request, input: { fillWithComputers: true, computerPlayers: ['player-2'] } }, 'room')).toBeUndefined()
+  expect(parseSocketRequest({ ...request, operation: 'command', input: {
+    commandId: 'cmd', transactionId: 'txn', gameInstanceId: 'game', action: { type: 'computerDecision', player: 'player-2' },
+  } }, 'room')).toBeUndefined()
+})
+
 test('wire operations accept explicit readiness and reject actor spoofing or internal actions', () => {
   const request = { type: 'request', requestId: 'request-a', operation: 'ready', input: { ready: true } } as const
   expect(parseSocketRequest(request, 'room')).toEqual(request)

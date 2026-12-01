@@ -2,16 +2,16 @@ use crate::domain::{
     CONFLUENCE_GENERATION_MODULE_ID, CardInstanceId, Command, DARK_GLIMMER_MODULE_ID,
     DISCARD_RETRIEVAL_MODULE_ID, ECHO_MODULE_ID, FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameError,
     GameEvent, GameResult, GameSetup, GameState, HERO_SCHOOLS_MODULE_ID, JIANGHU_MODULE_ID,
-    PERSONAL_DECK_MODULE_ID, POUCH_MODULE_ID, Player, PlayerDeckList, PlayerId, RuleModuleId,
-    RulesetId, SPIRIT_MODULE_ID, STAR_MODULE_ID, TRIBULATION_MODULE_ID, ValidationError,
-    validate_setup,
+    PERSONAL_DECK_MODULE_ID, POUCH_MODULE_ID, PendingChoiceKind, Player, PlayerDeckList, PlayerId,
+    RuleModuleId, RulesetId, SPIRIT_MODULE_ID, STAR_MODULE_ID, TRIBULATION_MODULE_ID,
+    ValidationError, validate_setup,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    DeckCompositionCatalog, PlayableAction, ResolvedPersonalDeck, base::BaseRuleset,
-    official_formation_registry,
+    DeckCompositionCatalog, PlayableAction, ResolvedPersonalDeck, SecretStrategyOption,
+    base::BaseRuleset, official_formation_registry,
 };
 
 const ADVANCED_RULE_MODULE_IDS: &[&str] = &[
@@ -295,6 +295,31 @@ impl OfficialRules {
     ) -> GameResult<Vec<PlayableAction>> {
         self.validate_state(state)?;
         BaseRuleset::new().playable_actions(state, player, selected_cards)
+    }
+
+    /// 只有連環待選擇的回答者可以查詢該次搜尋所提供的秘計。
+    pub fn pending_chain_strategy_options(
+        &self,
+        state: &GameState,
+        player: &PlayerId,
+    ) -> Vec<SecretStrategyOption> {
+        let Some(choice) = state
+            .pending_choice
+            .as_ref()
+            .filter(|choice| &choice.player == player)
+        else {
+            return Vec::new();
+        };
+        let PendingChoiceKind::Chain { deck_cards, .. } = &choice.kind else {
+            return Vec::new();
+        };
+        let mut cards = deck_cards.clone();
+        cards.sort_unstable();
+        cards.dedup();
+        cards
+            .into_iter()
+            .flat_map(|card| super::pouch::strategy_action_options(state, player, card))
+            .collect()
     }
 
     pub fn official_deck_order(&self, setup: &GameSetup) -> GameResult<Vec<CardInstanceId>> {

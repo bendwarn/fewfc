@@ -12,7 +12,7 @@ export interface RoomOperations {
     output: GameRoomResponse | PlayableActionsResponse
   }
   ready: { input: { ready: boolean }; output: GameRoomResponse }
-  start: { input: undefined; output: GameRoomResponse }
+  start: { input: { fillWithComputers: boolean } | undefined; output: GameRoomResponse }
   reset: { input: undefined; output: GameRoomResponse }
   leave: { input: undefined; output: GameRoomResponse }
   dissolve: { input: undefined; output: GameRoomResponse }
@@ -62,8 +62,12 @@ export function parseSocketRequest(value: unknown, channel: 'room' | 'lobby') {
   let valid = false
   if (channel === 'room') {
     switch (value.operation) {
-      case 'state': case 'start': case 'reset': case 'leave': case 'dissolve': case 'clock':
+      case 'state': case 'reset': case 'leave': case 'dissolve': case 'clock':
         valid = input === undefined || input === null
+        break
+      case 'start':
+        valid = input === undefined || input === null
+          || (object(input) && keys(input, ['fillWithComputers']) && typeof input.fillWithComputers === 'boolean')
         break
       case 'ready': case 'competitionReady':
         valid = object(input) && keys(input, ['ready']) && typeof input.ready === 'boolean'

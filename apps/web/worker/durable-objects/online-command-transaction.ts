@@ -58,7 +58,7 @@ export interface CanonicalCompetitionDeliveryCommit {
  * Game Room 提供應用程式專屬規則與回應轉接器。交易模組擁有命令協定，絕不將
  * 儲存空間公開成公用儲存庫。
  */
-interface OnlineCommandTransactionHost {
+export interface OnlineCommandTransactionHost {
   storage: TransactionStorage
   metadata(): Promise<GameRoomMetadata | undefined>
   gameRecord(): Promise<GameRecord>
@@ -87,6 +87,21 @@ interface OnlineCommandTransactionHost {
     storage?: OnlineCommandReadStorage,
     gameInstanceId?: string,
   ): Promise<boolean> | boolean
+}
+
+export async function resumeRoomRandomness(
+  host: OnlineCommandTransactionHost,
+  metadata: GameRoomMetadata,
+  record: GameRecord,
+  current: Extract<RulesEngineResult, { type: 'needsRandomness' }>,
+) {
+  const transaction = await requireTransaction(host, record.gameInstanceId)
+  return (await drainTrustedRandomness(host, metadata, record, current, transaction.clockTransitionState)).metadata
+}
+
+export function nextRoomAlarmAt(metadata: GameRoomMetadata, deadlineMs: number | undefined, now: number) {
+  if (metadata.status !== 'Active') return undefined
+  return metadata.computerPlayers?.length ? Math.min(deadlineMs ?? Infinity, now + 180) : deadlineMs
 }
 
 export interface ExecutedPlayerCommand {
@@ -201,7 +216,7 @@ export async function executePlayerCommand(
     if (currentRules.type === 'ready') previousRules = currentRules
     previousPlayer = currentRules.type === 'ready' ? currentRules.state.currentPlayer : undefined
     const activeTransaction = await host.storage.get<ResolutionTransaction>(transactionKey(record.gameInstanceId))
-    validateContinuation(currentRules, activeTransaction, transactionId, action, actor)
+    validateContinuation(currentRules, activeTransaction, transactionId, action, actor, metadata.computerPlayers)
     const preparedAction = await withTrustedRandomness(host, action, actor, record)
     current = await host.callRules(preparedAction, actor, record)
   } catch (error) {
@@ -300,9 +315,14 @@ function validateContinuation(
   transactionId: string,
   action: OnlineGameAction,
   actor: PlayerId,
+  computerPlayers?: readonly PlayerId[],
 ) {
   if (current.type === 'needsRandomness') {
     throw new OnlineCommandTransactionError('commandValidation', 409, 'trusted randomness is still pending')
+  }
+  const turnPlayer = current.state.currentPlayer
+  if (action.type === 'passAction' && turnPlayer && turnPlayer !== actor && computerPlayers?.includes(turnPlayer)) {
+    throw new OnlineCommandTransactionError('commandValidation', 409, '只有回合玩家可以跳過行動。')
   }
   const pendingChoice = current.state.pendingChoice
   if (!pendingChoice) {
@@ -632,12 +652,12 @@ async function commitCanonical(
         throw new Error('terminal outbox storage does not support alarms')
       }
       await storage.setAlarm(input.competitionDelivery.alarmAt)
-    } else if (input.metadata.operationTimeLimitSeconds) {
+    } else if (input.metadata.operationTimeLimitSeconds || input.metadata.computerPlayers?.length) {
       if (!storage.setAlarm || !storage.deleteAlarm) {
-        throw new Error('room operation clock storage does not support alarms')
+        throw new Error('room transaction storage does not support alarms')
       }
-      const clock = input.record.operationClock
-      if (clock) await storage.setAlarm(clock.deadlineMs)
+      const alarmAt = nextRoomAlarmAt(input.metadata, input.record.operationClock?.deadlineMs, Date.parse(input.event.createdAt))
+      if (alarmAt !== undefined) await storage.setAlarm(alarmAt)
       else await storage.deleteAlarm()
     }
     if (await host.competitionCommandFrozen?.(storage, input.record.gameInstanceId)) {

@@ -206,22 +206,24 @@ impl BaseRuleset {
                 .into_iter()
                 .map(PlayableAction::PerformFormation),
             );
-            actions.extend(
-                crate::rules::profession::playable_profession_changes(
-                    state,
-                    player,
-                    selected_cards,
-                )?
-                .into_iter()
-                .filter(|candidate| {
-                    crate::rules::confluence::profession_change_satisfies_obligation(
+            if !has_current_formation_requirement(state, player) {
+                actions.extend(
+                    crate::rules::profession::playable_profession_changes(
                         state,
                         player,
-                        &candidate.cards,
-                    )
-                })
-                .map(PlayableAction::ChangeProfession),
-            );
+                        selected_cards,
+                    )?
+                    .into_iter()
+                    .filter(|candidate| {
+                        crate::rules::confluence::profession_change_satisfies_obligation(
+                            state,
+                            player,
+                            &candidate.cards,
+                        )
+                    })
+                    .map(PlayableAction::ChangeProfession),
+                );
+            }
             let profession_abilities =
                 crate::rules::profession::offers(state, player, selected_cards)?;
             for candidate in profession_abilities {
@@ -830,9 +832,7 @@ fn decide_command_with_base_ruleset(
         Command::PassAction { player, reason } => {
             ensure_current_player(state, &player)?;
             ensure_phase(state, Phase::ActiveEffects)?;
-            if state.formation_requirements.iter().any(|requirement| {
-                requirement.player == player && requirement.applied_on_turn == state.turn_number
-            }) {
+            if has_current_formation_requirement(state, &player) {
                 return Err(GameError::Validation(
                     ValidationError::ProfessionAbilityCannotResolve(
                         "formation-requirement".to_string(),
@@ -938,9 +938,7 @@ fn decide_command_with_base_ruleset(
         } => {
             ensure_current_player(state, &player)?;
             ensure_phase(state, Phase::ActiveEffects)?;
-            if state.formation_requirements.iter().any(|requirement| {
-                requirement.player == player && requirement.applied_on_turn == state.turn_number
-            }) {
+            if has_current_formation_requirement(state, &player) {
                 return Err(GameError::Validation(
                     ValidationError::ProfessionAbilityCannotResolve(
                         "formation-requirement".to_string(),
@@ -1238,6 +1236,12 @@ fn ensure_engine_invariants(state: &GameState) -> GameResult<()> {
     }
 
     Ok(())
+}
+
+fn has_current_formation_requirement(state: &GameState, player: &PlayerId) -> bool {
+    state.formation_requirements.iter().any(|requirement| {
+        &requirement.player == player && requirement.applied_on_turn == state.turn_number
+    })
 }
 
 fn playable_pass_reason(state: &GameState, player: &PlayerId) -> Option<PassActionReason> {

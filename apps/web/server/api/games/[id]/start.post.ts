@@ -9,11 +9,16 @@ export default defineEventHandler(async (event) => {
     })
   }
 
+  const input = await readBody<{ fillWithComputers?: unknown } | undefined>(event)
+  if (input?.fillWithComputers !== undefined && typeof input.fillWithComputers !== 'boolean') {
+    throw createError({ statusCode: 400, statusMessage: '補位選項無效。' })
+  }
   const { deck } = await effectiveDeckForUser(event, session.user.id)
   const response = await callGameRoom(event, gameId, {
     type: 'startGame',
     actorUserId: session.user.id,
     deckList: deck,
+    fillWithComputers: input?.fillWithComputers === true,
   })
 
   await updatePublicRoom(event, response)

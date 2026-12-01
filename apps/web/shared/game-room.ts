@@ -78,11 +78,22 @@ export interface GameRoomMetadata {
   enabledRuleModules: string[]
   players: PlayerId[]
   members: GameRoomMember[]
+  /** 本局開局時由電腦補上的席位。 */
+  computerPlayers?: PlayerId[]
   /** 依加入順序排列；連線者可在等待房的空席位補為玩家。 */
   observers: GameRoomObserver[]
   status: GameRoomStatus
   createdAt: string
   updatedAt: string
+}
+
+export function gameRoomPlayerLabels(metadata: GameRoomMetadata) {
+  return [
+    ...metadata.members.map(({ player, displayName }) => ({ player, displayName })),
+    ...(metadata.computerPlayers ?? []).map((player, index) => ({
+      player, displayName: `電腦 ${index + 1}`,
+    })),
+  ]
 }
 
 export interface GameRoomInvitation {
@@ -143,6 +154,7 @@ export function normalizeGameRoomMetadata(
     ruleset: stored.ruleset,
     enabledRuleModules: stored.enabledRuleModules ?? [],
     players: stored.players,
+    ...(stored.computerPlayers?.length ? { computerPlayers: stored.computerPlayers } : {}),
     members: stored.members.map((member, index) => {
       const owner = index === resolvedOwnerIndex
 
@@ -361,6 +373,7 @@ export type GameRoomRequest =
       type: 'startGame'
       actorUserId: string
       deckList: PlayerDeckList
+      fillWithComputers?: boolean
     }
   | {
       type: 'updateRuleModules'

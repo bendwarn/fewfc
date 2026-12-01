@@ -350,8 +350,8 @@ export function useGameRoom(viewer: ViewerRef) {
     }
   }
 
-  async function startOnlineGame() {
-    await roomMutation('start', undefined)
+  async function startOnlineGame(fillWithComputers = false) {
+    await roomMutation('start', { fillWithComputers })
   }
 
   async function toggleReady() {

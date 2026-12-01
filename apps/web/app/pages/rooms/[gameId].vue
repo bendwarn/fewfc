@@ -849,10 +849,10 @@
                   <span
                     v-for="player in onlinePlayers"
                     :key="player"
-                    :class="{ joined: Boolean(memberForPlayer(player)) }"
+                    :class="{ joined: Boolean(memberForPlayer(player)) || previewComputerSeat(player) }"
                   >
                     {{ playerLabel(player) }}
-                    <small>{{ waitingMemberStatus(memberForPlayer(player)) }}</small>
+                    <small>{{ previewComputerSeat(player) ? '開局時由電腦補位' : waitingMemberStatus(memberForPlayer(player)) }}</small>
                     <button
                       v-if="ordinaryRoomMode && isRoomOwner && memberForPlayer(player) && !memberForPlayer(player)?.owner"
                       type="button"
@@ -863,6 +863,12 @@
                     </button>
                   </span>
                 </div>
+                <ComputerSeatFill
+                  v-if="ordinaryRoomMode && isRoomOwner"
+                  v-model="fillWithComputers"
+                  :vacancies="vacantSeatCount"
+                  :disabled="game.isLoading.value"
+                />
                 <div v-if="ordinaryRoomMode && onlineMetadata?.observers.length" class="waiting-observers" aria-label="觀戰者">
                   <h3>觀戰者（依候補順序）</h3>
                   <span v-for="observer in onlineMetadata.observers" :key="observer.userId">
@@ -1008,7 +1014,7 @@ import type {
   TeamId,
   ViewerId,
 } from '~/types/fewfc'
-import type { GameRoomMember, GameRoomResponse } from '#shared/game-room'
+import { gameRoomPlayerLabels, type GameRoomMember, type GameRoomResponse } from '#shared/game-room'
 import RoomOperationClock from '~/components/RoomOperationClock.vue'
 import RoomChoiceDialog from '~/components/RoomChoiceDialog.vue'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
@@ -1556,6 +1562,11 @@ const firstPlayer = computed<PlayerId | null>(() => (
   roomWaiting.value ? null : state.value.turnOrder[0] ?? null
 ))
 const onlinePlayers = computed(() => onlineMetadata.value?.players ?? [])
+const fillWithComputers = ref(false)
+const vacantSeatCount = computed(() => onlineMetadata.value
+  ? onlineMetadata.value.capacity - onlineMetadata.value.members.length
+  : 0)
+watch([roomCode, roomWaiting], () => { fillWithComputers.value = false })
 const waitingStatusText = computed(() => `${onlineMetadata.value?.members.length ?? 0} / ${onlineMetadata.value?.players.length ?? 0} 玩家 · ${onlineMetadata.value?.observers.length ?? 0} 位觀戰者`)
 const currentMember = computed(() => onlineMetadata.value?.members.find(
   (member) => member.userId === session.userId.value,
@@ -1568,11 +1579,12 @@ const ownPlayer = computed(() => currentMember.value?.player ?? '')
 const isRoomOwner = computed(() => currentMember.value?.owner === true)
 const roomConnected = computed(() => game.connectionState.value === 'connected')
 const displayNames = computed<Record<string, string>>(() => Object.fromEntries(
-  (onlineMetadata.value?.members ?? []).map(member => [member.player, member.displayName]),
+  (onlineMetadata.value ? gameRoomPlayerLabels(onlineMetadata.value) : []).map(({ player, displayName }) => [player, displayName]),
 ))
-const connectedPlayers = computed(() => (onlineMetadata.value?.members ?? [])
-  .filter(member => member.connected)
-  .map(member => member.player))
+const connectedPlayers = computed(() => [
+  ...(onlineMetadata.value?.members ?? []).filter(member => member.connected).map(member => member.player),
+  ...(onlineMetadata.value?.computerPlayers ?? []),
+])
 const battleRecordGroups = computed(() => {
   const record = game.battleRecord.value
   const groups = [
@@ -1598,7 +1610,7 @@ const canStartOnlineRoom = computed(() => {
   return Boolean(
     metadata
     && roomConnected.value
-    && metadata.members.length === metadata.capacity
+    && (metadata.members.length === metadata.capacity || fillWithComputers.value)
     && metadata.members.every((member) => member.connected)
     && metadata.members.every((member) => member.owner || member.ready),
   )
@@ -2032,7 +2044,7 @@ async function updateWaitingRuleModules(next: string[]) {
 }
 
 async function startOnlineRoom() {
-  await game.startOnlineGame()
+  await game.startOnlineGame(fillWithComputers.value)
 }
 
 async function leaveWaitingRoom() {
@@ -2203,7 +2215,11 @@ function memberForPlayer(player: PlayerId): GameRoomMember | undefined {
 
 function playerLabel(value: PlayerId | null): string {
   if (!value) return '準備開始'
-  return memberForPlayer(value)?.displayName ?? value
+  return displayNames.value[value] ?? value
+}
+
+function previewComputerSeat(player: PlayerId): boolean {
+  return ordinaryRoomMode.value && isRoomOwner.value && fillWithComputers.value && !memberForPlayer(player)
 }
 
 function teamMembers(team: TeamId): string[] {

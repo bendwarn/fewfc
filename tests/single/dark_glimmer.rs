@@ -296,6 +296,27 @@ fn dark_chaos_accepts_only_a_trusted_selection_from_the_target_hand() {
     let (mut record, _) = dark_envoy_record(&[73, 77, 19, 1], &[56, 41, 9]);
     let cards = play::ids(&[73, 77, 19, 1]);
     let before = record.state().clone();
+    let mut selected = cards.clone();
+    selected.sort_unstable();
+    let mut decision_state = before.clone();
+    // 重播夾具使用較大的補牌量。枚舉只需測試這次暗黑混沌所用的手牌。
+    let hand = decision_state
+        .hands
+        .iter_mut()
+        .find(|hand| hand.player == p1)
+        .unwrap();
+    decision_state
+        .discard
+        .extend(hand.cards.extract_if(.., |card| !selected.contains(card)));
+    super::solo_duel::assert_complete_command(
+        &decision_state,
+        Command::PerformFormation {
+            player: p1.clone(),
+            formation_id: "dark:dark-chaos".into(),
+            cards: selected,
+            declared_targets: Vec::new(),
+        },
+    );
     assert!(matches!(
         record.handle(Command::PerformFormation {
             player: p1.clone(),

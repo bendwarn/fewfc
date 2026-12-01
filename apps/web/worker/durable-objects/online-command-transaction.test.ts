@@ -3,6 +3,19 @@ import { executePlayerCommand } from './online-command-transaction'
 import { RulesEngineError } from '../rules-engine-error'
 
 describe('executePlayerCommand', () => {
+  test('a room member cannot pass for the computer seat', async () => {
+    const room = fakeRoom(['bob'])
+    const result = await executePlayerCommand(room, {
+      commandId: 'pass-on-another-seat',
+      gameInstanceId: 'game-1',
+      transactionId: 'transaction-pass-on-another-seat',
+      actorUserId: 'alice-user',
+      action: { type: 'passAction', reason: 'NoCardsInHand' },
+    })
+    expect(result.receipt?.outcome).toBe('rejected')
+    expect(room.rulesCalls).toBe(0)
+  })
+
   test('returns the original receipt and the latest authoritative state after a lost response retry', async () => {
     const room = fakeRoom()
     const request = {
@@ -190,14 +203,14 @@ describe('executePlayerCommand', () => {
   })
 })
 
-function fakeRoom() {
+function fakeRoom(computerPlayers?: string[]) {
   const values = new Map<string, unknown>()
   const metadata = {
     schemaVersion: 4 as const,
     gameId: 'room-1',
     gameInstanceId: 'game-1',
     name: 'Room', access: 'private' as const, capacity: 2 as const, ruleset: 'fewfc-base' as const,
-    enabledRuleModules: [], players: ['alice', 'bob'], members: [
+    enabledRuleModules: [], players: ['alice', 'bob'], computerPlayers, members: [
       { userId: 'alice-user', displayName: 'Alice', player: 'alice', ready: false, connected: true, owner: true },
     ], status: 'Active' as const, createdAt: 'now', updatedAt: 'now',
   }

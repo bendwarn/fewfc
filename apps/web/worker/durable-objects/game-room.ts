@@ -9,7 +9,9 @@ import { callPersonalDeckResolution } from '../rules-engine'
 import { maintenanceEnabled } from '../maintenance'
 import {
   emptyPublicState,
+  gameRoomPlayerLabels,
   invitationCredentialMatches,
+  isOnlineGameAction,
   normalizeGameRoomMetadata,
   projectGameRoomCompetitionContext,
   requireReadyRulesResult,
@@ -99,9 +101,12 @@ import { RulesEngineError } from '../rules-engine-error'
 import {
   type CanonicalCompetitionDeliveryCommit,
   type OnlineCommandReadStorage,
+  type OnlineCommandTransactionHost,
   commitRoomTimeExpiry,
   executePlayerCommand,
+  nextRoomAlarmAt,
   OnlineCommandTransactionError,
+  resumeRoomRandomness,
 } from './online-command-transaction'
 import { competitionClockOperationsForTransition, isRoomTimeLimit, nextRoomOperationClock, type CompetitionClockOperation, type GameTimingState } from '../../shared/game-timing'
 
@@ -353,7 +358,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
             const deckList = { name: resolved.effective.name, cards: resolved.effective.cards }
             body = request.operation === 'ready'
               ? { type: 'toggleReady', actorUserId: actor.userId, deckList, ready: request.input.ready }
-              : { type: 'startGame', actorUserId: actor.userId, deckList }
+              : { type: 'startGame', actorUserId: actor.userId, deckList, fillWithComputers: request.input?.fillWithComputers }
             break
           }
           case 'rules': body = { type: 'updateRuleModules', actorUserId: actor.userId, ...request.input }; break
@@ -1789,7 +1794,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         case 'dissolveGame':
           return await this.dissolveGame(body.actorUserId)
         case 'startGame':
-          return await this.startGame(body.actorUserId, body.deckList)
+          return await this.startGame(body.actorUserId, body.deckList, body.fillWithComputers === true)
         case 'resetGame':
           return await this.resetGame(body.actorUserId)
         case 'getCompletedReplayDraft':
@@ -2307,6 +2312,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   private async startGame(
     actorUserId: string,
     deckList: PlayerDeckList,
+    fillWithComputers: boolean,
   ): Promise<Response> {
     const metadata = await this.requireMetadata()
     if (await this.isCompetitionRoom()) {
@@ -2322,7 +2328,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return this.json({ error: 'room has already started' }, 409)
     }
 
-    if (metadata.members.length !== metadata.capacity) {
+    if (metadata.members.length !== metadata.capacity && !fillWithComputers) {
       return this.json({ error: 'room is waiting for players' }, 409)
     }
 
@@ -2342,7 +2348,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       player: member.player,
       ...await this.requireLockedDeck(member.userId),
     })))
-    const setup = this.randomSetup(metadata, lockedDecks)
+    const occupied = new Set(metadata.members.map(({ player }) => player))
+    const computerPlayers = fillWithComputers ? metadata.players.filter(player => !occupied.has(player)) : []
+    const setup = this.randomSetup(metadata, lockedDecks, computerPlayers)
     const firstPlayer = setup.turnOrder[0] ?? metadata.players[0] ?? 'player-1'
     const deckSeed = crypto.randomUUID()
     const gameInstanceId = crypto.randomUUID()
@@ -2380,6 +2388,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (clock) snapshot.operationClock = clock
     const updatedMetadata: GameRoomMetadata = {
       ...metadata,
+      ...(computerPlayers.length ? { computerPlayers } : {}),
       gameInstanceId,
       status: 'Active',
       updatedAt: now,
@@ -2391,10 +2400,11 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       gameRecord: snapshot,
       [this.eventKey(sequence)]: event,
     }
-    if (clock) {
+    const alarmAt = nextRoomAlarmAt(updatedMetadata, clock?.deadlineMs, nowMs)
+    if (alarmAt !== undefined) {
       await this.ctx.storage.transaction(async storage => {
         await storage.put(values)
-        await storage.setAlarm(clock.deadlineMs)
+        await storage.setAlarm(alarmAt)
       })
     } else {
       await this.ctx.storage.put(values)
@@ -2434,10 +2444,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       finishedAt: snapshot.finishedAt ?? new Date().toISOString(),
       setup: snapshot.setup,
       record: snapshot.rulesRecord,
-      players: metadata.members.map(member => ({
-        player: member.player,
-        displayName: member.displayName,
-      })),
+      players: gameRoomPlayerLabels(metadata),
       originalUserIds: metadata.members.map(member => member.userId),
       roomName: metadata.name,
       result: {
@@ -2448,8 +2455,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     }
     await this.ctx.storage.put('lastCompletedReplayDraft', draft)
 
+    const { computerPlayers: _computerPlayers, ...waitingMetadata } = metadata
     const updatedMetadata = await this.storeRoomEvent({
-      ...metadata,
+      ...waitingMetadata,
       gameInstanceId: undefined,
       members: metadata.members.map((member) => ({
         ...member,
@@ -3183,14 +3191,23 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       return this.competitionMutationRejected()
     }
     const metadata = await this.metadata()
-    if (metadata?.operationTimeLimitSeconds && this.memberFor(metadata, request.actorUserId)) {
-      await this.expireRoomTime(metadata, Date.now())
+    if (metadata && this.memberFor(metadata, request.actorUserId)) {
+      if (metadata.operationTimeLimitSeconds) await this.expireRoomTime(metadata, Date.now())
+      if (request.action.type === 'start' && metadata.status === 'Active' && metadata.computerPlayers?.length) {
+        return this.json({ error: '請先返回等待室再開始下一局。', code: 'commandValidation' }, 409)
+      }
     }
-    const executed = await executePlayerCommand({
+    return this.json((await this.executeRoomCommand(request)).response)
+  }
+
+  private commandTransactionHost(computerPlayer?: PlayerId): OnlineCommandTransactionHost {
+    return {
       storage: this.ctx.storage,
       metadata: () => this.metadata(),
       gameRecord: () => this.requireGameRecord(),
-      playerFor: (metadata, userId) => this.playerFor(metadata, userId),
+      playerFor: (metadata, userId) => computerPlayer
+        ? metadata.computerPlayers?.find(player => player === computerPlayer)
+        : this.playerFor(metadata, userId),
       actionForPlayer: (action, player) => this.actionForPlayer(action, player),
       callRules: (action, viewer, record) => this.callRules(action, viewer, record),
       response: (metadata, actorUserId, playableActions, receipt) => (
@@ -3241,8 +3258,14 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         }
         return frozen
       },
-    }, request)
+    }
+  }
 
+  private async executeRoomCommand(
+    request: Extract<GameRoomRequest, { type: 'submitCommand' }>,
+    computerPlayer?: PlayerId,
+  ) {
+    const executed = await executePlayerCommand(this.commandTransactionHost(computerPlayer), request)
     if (executed.committed) {
       this.ctx.waitUntil(Promise.all([
         this.broadcast(executed.metadata),
@@ -3262,7 +3285,47 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       console.error('competition delivery failed', error)
     }))
 
-    return this.json(executed.response)
+    return executed
+  }
+
+  private async playComputerTurn(metadata: GameRoomMetadata, record: GameRecord) {
+    const rules = await this.callRules({ type: 'refresh' }, 'observer', record)
+    if (rules.type === 'needsRandomness') {
+      const updated = await resumeRoomRandomness(this.commandTransactionHost(), metadata, record, rules)
+      this.ctx.waitUntil(this.broadcast(updated))
+      return
+    }
+    const computers = metadata.computerPlayers ?? []
+    const state = rules.state
+    const player = state.initialPouchSelection
+      ? state.initialPouchSelection.remainingPlayers.find(seat => computers.includes(seat))
+      : state.pendingChoice?.player ?? (state.phase === 'ActiveEffects' ? state.currentPlayer : undefined)
+    if (!player || !computers.includes(player) || state.status === 'Finished') return
+
+    const selected = await callRulesEngineResult<{ type: string; action: unknown }>({
+      action: { type: 'computerDecision', player },
+      viewer: player,
+      setup: record.setup,
+      record: record.rulesRecord,
+      deckSeed: record.deckSeed,
+    })
+    if (selected.type !== 'computerDecision' || !isOnlineGameAction(selected.action)
+      || ['start', 'refresh', 'advanceAutomatic', 'playableActions'].includes(selected.action.type)) {
+      throw new Error('規則引擎回傳無效的電腦命令。')
+    }
+    const commandId = `computer:${record.gameInstanceId}:${record.sequence}`
+    const transaction = await this.ctx.storage.get<{ transactionId: string }>(`transaction:${record.gameInstanceId}`)
+    const executed = await this.executeRoomCommand({
+      type: 'submitCommand',
+      actorUserId: `computer:${player}`,
+      commandId,
+      gameInstanceId: record.gameInstanceId,
+      transactionId: transaction?.transactionId ?? `transaction:${commandId}`,
+      action: selected.action,
+    }, player)
+    if (executed.receipt?.outcome !== 'accepted') {
+      throw new Error(`電腦命令未獲接受：${executed.receipt?.errorCode ?? commandId}`)
+    }
   }
 
   private async expireRoomTime(metadata: GameRoomMetadata, now: number): Promise<GameRoomMetadata> {
@@ -3289,13 +3352,17 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         ? await this.ctx.storage.get<GameRoomMetadata>('metadata')
         : await this.metadata()
       if (!binding) {
-        if (metadata?.operationTimeLimitSeconds && metadata.status === 'Active') {
+        const hasComputers = Boolean(metadata?.computerPlayers?.length)
+        if (metadata?.status === 'Active' && (hasComputers || metadata.operationTimeLimitSeconds)) {
           const now = Date.now()
-          const { operationClock } = await this.requireGameRecord()
-          if (operationClock && now < operationClock.deadlineMs) {
-            await this.ctx.storage.setAlarm(operationClock.deadlineMs)
-          } else {
+          const record = await this.requireGameRecord()
+          const deadline = record.operationClock?.deadlineMs
+          if (deadline !== undefined && now >= deadline) {
             await this.expireRoomTime(metadata, now)
+          } else {
+            // 電腦沒有下一步時，仍保留真人的操作期限。成功的命令會在交易內更新喚醒時間。
+            if (deadline !== undefined) await this.ctx.storage.setAlarm(deadline)
+            if (hasComputers) await this.playComputerTurn(metadata, record)
           }
         }
         return { kind: 'ordinary-room' as const }
@@ -3655,8 +3722,10 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   private randomSetup(
     metadata: GameRoomMetadata,
     deckLists: Array<PlayerDeckList & { player: PlayerId }>,
+    computerPlayers: PlayerId[] = [],
   ): RulesGameSetup {
-    const turnOrder = this.shuffle(metadata.members.map((member) => member.player))
+    const players = [...metadata.members.map((member) => member.player), ...computerPlayers]
+    const turnOrder = this.shuffle(players)
 
     if (metadata.capacity === 2) {
       return {
@@ -3677,9 +3746,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     })
 
     return {
-      players: metadata.members.map((member) => ({
-        id: member.player,
-        team: teamByPlayer.get(member.player) ?? 'team-a',
+      players: players.map((player) => ({
+        id: player,
+        team: teamByPlayer.get(player) ?? 'team-a',
       })),
       turnOrder,
       ruleVersion: metadata.ruleVersion,
@@ -4850,7 +4919,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   }
 
   private displaySummary(metadata: GameRoomMetadata, summary: string): string {
-    return replacePlayerLabels(summary, metadata.members)
+    return replacePlayerLabels(summary, gameRoomPlayerLabels(metadata))
   }
 
   private displayBattleRecord(metadata: GameRoomMetadata, record: BattleRecord): BattleRecord {

@@ -1,0 +1,507 @@
+use crate::domain::{
+    CardDef, CardInstanceId, ChainPouchDecision, ChoiceAnswer, Command, GameState,
+    PendingChoiceKind, PlayerId, SecretStrategy, SecretStrategyDecision,
+    SecretStrategyEnvironmentOperation, SecretStrategyStarOperation, TargetDecl,
+};
+use crate::public_view::{
+    PublicCardRefs, PublicGameState, PublicPendingChoice, PublicPendingChoicePresentation, Viewer,
+    state_for,
+};
+use crate::rules::{
+    ActionInputRequirement, ImmediateEffect, OfficialRules, PlayableAction, RuleConsequence,
+    SecretStrategyOption, SpiritSkillEffect, TrustedRandomness,
+};
+use std::fmt::Debug;
+
+type Check<T> = Result<T, String>;
+
+fn check<T>(result: Result<T, impl Debug>) -> Check<T> {
+    result.map_err(|error| format!("{error:?}"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub command: Command,
+    pub effect: Option<ImmediateEffect>,
+    pub random_hand_count: Option<usize>,
+}
+
+impl Candidate {
+    fn new(command: Command, detail: &[RuleConsequence]) -> Self {
+        let effect = detail.iter().find_map(|consequence| match consequence {
+            RuleConsequence::ImmediateEffect { effect, .. } => Some(effect.clone()),
+            _ => None,
+        });
+        let random_hand_count = detail.iter().find_map(|consequence| match consequence {
+            RuleConsequence::TrustedRandomness {
+                operation: TrustedRandomness::SelectHiddenHandCards { count },
+                ..
+            } => Some(*count),
+            RuleConsequence::ImmediateEffect {
+                effect:
+                    ImmediateEffect::UseSpiritSkill {
+                        effect: SpiritSkillEffect::InspectRandomNextPlayerHandCards { count },
+                    },
+                ..
+            } => Some(*count),
+            _ => None,
+        });
+        Self {
+            command,
+            effect,
+            random_hand_count,
+        }
+    }
+
+    pub fn needs_random_hand(&self) -> bool {
+        self.random_hand_count.is_some()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub view: PublicGameState,
+    pub candidates: Vec<Candidate>,
+}
+
+pub fn decision_for(state: &GameState, player: &PlayerId) -> Check<Decision> {
+    decision_for_policy(state, player, true)
+}
+
+pub(super) fn decision_for_policy(
+    state: &GameState,
+    player: &PlayerId,
+    exhaustive: bool,
+) -> Check<Decision> {
+    let mut view = state_for(state, Viewer::Player(player.clone()));
+    let candidates = if let Some(waiting) = &mut view.pending_choice {
+        let PublicPendingChoice::Visible {
+            choice_id,
+            reason,
+            choice,
+            ..
+        } = waiting
+        else {
+            return Err("待選擇屬於其他玩家".into());
+        };
+        // 搜尋效果允許看候選牌，但策略不需要未來的抽牌順序。
+        match choice {
+            PendingChoiceKind::Card { cards, .. } => cards.sort_unstable(),
+            PendingChoiceKind::Chain { deck_cards, .. } => deck_cards.sort_unstable(),
+            PendingChoiceKind::SheepStealing {
+                deck_cards,
+                discard_cards,
+                ..
+            } => {
+                deck_cards.sort_unstable();
+                discard_cards.sort_unstable();
+            }
+            _ => {}
+        }
+        let rules = OfficialRules::new();
+        let chain_options = if exhaustive {
+            rules.pending_chain_strategy_options(state, player)
+        } else {
+            Vec::new()
+        };
+        choice_answers(
+            choice,
+            *reason == PublicPendingChoicePresentation::Chaos,
+            chain_options,
+            |card| state.card_def(card).expect("公開選擇候選必須有牌面資料"),
+            state.discard_for(player).map_or(0, <[_]>::len)
+                + usize::from(state.pouch_for(player).is_some()),
+            exhaustive,
+        )
+        .into_iter()
+        .map(|answer| {
+            Candidate::new(
+                Command::AnswerChoice {
+                    player: player.clone(),
+                    choice_id: *choice_id,
+                    answer,
+                },
+                &[],
+            )
+        })
+        .collect()
+    } else if view
+        .initial_pouch_selection
+        .as_ref()
+        .is_some_and(|pending| pending.remaining_players.contains(player))
+    {
+        let cards = view
+            .player_decks
+            .iter()
+            .find_map(|deck| match &deck.cards {
+                PublicCardRefs::Known(cards) if &deck.player == player => Some(cards),
+                _ => None,
+            })
+            .ok_or("決策玩家看不到準備階段的個人牌堆")?;
+        cards
+            .iter()
+            .map(|&card| {
+                Candidate::new(
+                    Command::ChooseInitialPouch {
+                        player: player.clone(),
+                        card,
+                    },
+                    &[],
+                )
+            })
+            .collect()
+    } else {
+        let mut cards = view
+            .hands
+            .iter()
+            .find_map(|hand| match &hand.cards {
+                PublicCardRefs::Known(cards) if &hand.player == player => Some(cards.clone()),
+                _ => None,
+            })
+            .ok_or("決策玩家看不到自己的手牌")?;
+        cards.sort_unstable();
+        let mut candidates = Vec::new();
+        for selection in card_selections(&cards, 0, cards.len(), false) {
+            for offer in check(OfficialRules::new().playable_actions(state, player, &selection))? {
+                for candidate in complete_offer(offer, player) {
+                    if !candidates
+                        .iter()
+                        .any(|known: &Candidate| known.command == candidate.command)
+                    {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+        candidates
+    };
+    if candidates.is_empty() {
+        return Err("可決策的局面沒有完整命令".into());
+    }
+    Ok(Decision { view, candidates })
+}
+
+fn complete_offer(offer: PlayableAction, player: &PlayerId) -> Vec<Candidate> {
+    let new = |command, detail: &[RuleConsequence]| Candidate::new(command, detail);
+    match offer {
+        PlayableAction::PerformFormation(formation) => {
+            let mut declared_targets = formation.declared_targets;
+            if let Some(substitution) = formation.star_substitution {
+                declared_targets.insert(0, TargetDecl::Card(substitution.card));
+            }
+            vec![new(
+                Command::PerformFormation {
+                    player: player.clone(),
+                    formation_id: formation.formation_id,
+                    cards: formation.cards,
+                    declared_targets,
+                },
+                &formation.detail.consequences,
+            )]
+        }
+        PlayableAction::ChangeProfession(change) => vec![new(
+            Command::ChangeProfession {
+                player: player.clone(),
+                profession: change.profession_id,
+                cards: change.cards,
+            },
+            &change.detail.consequences,
+        )],
+        PlayableAction::ActivateProfessionAbility(ability) => {
+            let complete = |declared_element, declared_level| {
+                new(
+                    Command::ActivateProfessionAbility {
+                        player: player.clone(),
+                        ability_id: ability.ability_id.clone(),
+                        cards: ability.cards.clone(),
+                        target_card: ability.target_card,
+                        declared_element,
+                        declared_level,
+                    },
+                    &ability.detail.consequences,
+                )
+            };
+            match ability.input_requirement {
+                Some(ActionInputRequirement::VirtualFormationCard { elements, levels }) => elements
+                    .iter()
+                    .flat_map(|&element| {
+                        levels
+                            .iter()
+                            .map(move |&level| complete(Some(element), Some(level)))
+                    })
+                    .collect(),
+                None => vec![complete(ability.declared_element, ability.declared_level)],
+            }
+        }
+        PlayableAction::UseSpiritSkill(skill) => vec![new(
+            Command::UseSpiritSkill {
+                player: player.clone(),
+                skill: skill.skill,
+                selected_card: skill.selected_card,
+                declared_level: skill.declared_level,
+            },
+            &skill.detail.consequences,
+        )],
+        PlayableAction::TriggerSecretStrategy(option) => strategy_decisions(&option)
+            .into_iter()
+            .map(|decision| {
+                new(
+                    Command::TriggerSecretStrategy {
+                        player: player.clone(),
+                        decision,
+                    },
+                    &option.detail().consequences,
+                )
+            })
+            .collect(),
+        PlayableAction::RetrievePreviousTurnDiscard(retrieval) => vec![new(
+            Command::RetrievePreviousTurnDiscard {
+                player: player.clone(),
+            },
+            &retrieval.detail.consequences,
+        )],
+        PlayableAction::Pass { reason } => vec![new(
+            Command::PassAction {
+                player: player.clone(),
+                reason,
+            },
+            &[],
+        )],
+    }
+}
+
+fn strategy_decisions(option: &SecretStrategyOption) -> Vec<SecretStrategyDecision> {
+    use SecretStrategyDecision as Decision;
+    let source_card = option.source_card();
+    match option {
+        SecretStrategyOption::NoInput { strategy, .. } => vec![Decision::NoInput {
+            source_card,
+            strategy: *strategy,
+        }],
+        SecretStrategyOption::TargetPlayer { target_players, .. } => target_players
+            .iter()
+            .map(|target_player| Decision::TargetPlayer {
+                source_card,
+                target_player: target_player.clone(),
+            })
+            .collect(),
+        SecretStrategyOption::Star {
+            gain_stars,
+            break_stars,
+            ..
+        } => gain_stars
+            .iter()
+            .map(|&star| SecretStrategyStarOperation::Gain { star })
+            .chain(
+                break_stars
+                    .iter()
+                    .map(|&star| SecretStrategyStarOperation::Break { star }),
+            )
+            .map(|operation| Decision::Star {
+                source_card,
+                operation,
+            })
+            .collect(),
+        SecretStrategyOption::Environment { hand_cards, .. } => {
+            std::iter::once(SecretStrategyEnvironmentOperation::Clear)
+                .chain(
+                    hand_cards.iter().map(|&card| {
+                        SecretStrategyEnvironmentOperation::TransferByDiscard { card }
+                    }),
+                )
+                .map(|operation| Decision::Environment {
+                    source_card,
+                    operation,
+                })
+                .collect()
+        }
+        SecretStrategyOption::SheepStealing { .. } => vec![Decision::SheepStealing { source_card }],
+    }
+}
+
+fn choice_answers<'a>(
+    choice: &PendingChoiceKind,
+    ordered: bool,
+    chain_options: Vec<SecretStrategyOption>,
+    card_def: impl Fn(CardInstanceId) -> &'a CardDef,
+    chain_discard_supply: usize,
+    exhaustive: bool,
+) -> Vec<ChoiceAnswer> {
+    let (mut answers, can_decline) = match choice {
+        PendingChoiceKind::Card {
+            cards,
+            minimum,
+            maximum,
+            can_decline,
+        } => (
+            card_selections(cards, *minimum, *maximum, ordered)
+                .into_iter()
+                .map(|cards| ChoiceAnswer::Cards { cards })
+                .collect(),
+            *can_decline,
+        ),
+        PendingChoiceKind::Player {
+            players,
+            can_decline,
+        } => (
+            players
+                .iter()
+                .cloned()
+                .map(|player| ChoiceAnswer::Player { player })
+                .collect(),
+            *can_decline,
+        ),
+        PendingChoiceKind::Formation {
+            formations,
+            can_decline,
+        } => (
+            formations
+                .iter()
+                .cloned()
+                .map(|formation_id| ChoiceAnswer::Formation { formation_id })
+                .collect(),
+            *can_decline,
+        ),
+        PendingChoiceKind::Environment {
+            environments,
+            can_decline,
+        } => (
+            environments
+                .iter()
+                .copied()
+                .map(|environment| ChoiceAnswer::Environment { environment })
+                .collect(),
+            *can_decline,
+        ),
+        PendingChoiceKind::Chain {
+            pouch_owners,
+            deck_cards,
+        } => {
+            let mut answers = Vec::new();
+            for owner in pouch_owners {
+                for &pouch_card in deck_cards {
+                    answers.push(ChoiceAnswer::Chain {
+                        decision: ChainPouchDecision::PlaceOnly {
+                            pouch_owner: owner.clone(),
+                            pouch_card,
+                        },
+                    });
+                    let pouch = card_def(pouch_card);
+                    for option in &chain_options {
+                        let trigger = card_def(option.source_card());
+                        if pouch.element == trigger.element || pouch.level == trigger.level {
+                            continue;
+                        }
+                        if option.strategy() == SecretStrategy::SheepStealing
+                            && deck_cards.len() + chain_discard_supply < 4
+                        {
+                            continue;
+                        }
+                        answers.extend(strategy_decisions(option).into_iter().map(|decision| {
+                            ChoiceAnswer::Chain {
+                                decision: ChainPouchDecision::PlaceAndTrigger {
+                                    pouch_owner: owner.clone(),
+                                    pouch_card,
+                                    decision,
+                                },
+                            }
+                        }));
+                    }
+                }
+            }
+            (answers, false)
+        }
+        PendingChoiceKind::SheepStealing {
+            source_card,
+            deck_cards,
+            discard_cards,
+            ..
+        } => {
+            let deck = deck_cards
+                .iter()
+                .copied()
+                .filter(|card| card != source_card)
+                .collect::<Vec<_>>();
+            if !exhaustive {
+                if deck.len() < 2 {
+                    return Vec::new();
+                }
+                let taken = deck[..2].to_vec();
+                let returned = discard_cards
+                    .iter()
+                    .chain(&taken)
+                    .copied()
+                    .take(2)
+                    .collect();
+                return vec![ChoiceAnswer::SheepStealing {
+                    deck_cards: taken,
+                    discard_cards: returned,
+                }];
+            }
+            let mut answers = Vec::new();
+            for taken in card_selections(&deck, 2, 2, false) {
+                let mut discard = discard_cards.clone();
+                discard.extend(&taken);
+                for returned in card_selections(&discard, 2, 2, false) {
+                    answers.push(ChoiceAnswer::SheepStealing {
+                        deck_cards: taken.clone(),
+                        discard_cards: returned,
+                    });
+                }
+            }
+            (answers, false)
+        }
+    };
+    if can_decline {
+        answers.push(ChoiceAnswer::Decline);
+    }
+    answers
+}
+
+// Chaos 送回牌堆頂時順序會改變後續抽牌，因此兩種順序各是一個命令。
+fn card_selections(
+    cards: &[CardInstanceId],
+    minimum: usize,
+    maximum: usize,
+    ordered: bool,
+) -> Vec<Vec<CardInstanceId>> {
+    fn add_cards(
+        remaining: &[CardInstanceId],
+        minimum: usize,
+        maximum: usize,
+        ordered: bool,
+        selected: &mut Vec<CardInstanceId>,
+        selections: &mut Vec<Vec<CardInstanceId>>,
+    ) {
+        if selected.len() >= minimum {
+            selections.push(selected.clone());
+        }
+        if selected.len() == maximum {
+            return;
+        }
+        for (index, card) in remaining.iter().copied().enumerate() {
+            if selected.contains(&card) {
+                continue;
+            }
+            selected.push(card);
+            let next = if ordered {
+                remaining
+            } else {
+                &remaining[index + 1..]
+            };
+            add_cards(next, minimum, maximum, ordered, selected, selections);
+            selected.pop();
+        }
+    }
+
+    let mut selections = Vec::new();
+    add_cards(
+        cards,
+        minimum,
+        maximum,
+        ordered,
+        &mut Vec::new(),
+        &mut selections,
+    );
+    selections
+}

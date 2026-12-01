@@ -751,9 +751,14 @@ from the Game Record. A member has at most one current notice per room.
 _Avoid_: Game Event, Battle Record Entry
 
 **Player Seat (玩家席位)**:
-One place in an Online Game Room's playing capacity, occupied by a member who
-participates as a Player when the Game starts.
+One place in an Online Game Room's playing capacity, occupied by a room member
+or assigned to a Computer Player at Game Start.
 _Avoid_: room membership, Observer position
+
+**Computer Player (電腦玩家)**:
+A server-controlled Player assigned to a vacant seat when a Free Play Game
+starts with computer fill enabled. The seat is reserved until the Game ends
+and submits ordinary Player Decisions through the Rules Engine.
 
 **Room Observer (房間觀戰者)**:
 An Online Game Room member who occupies no Player Seat and awaits automatic

@@ -43,6 +43,8 @@ mod rule_versions;
 mod rules_engine;
 #[path = "single/ruleset_configuration.rs"]
 mod ruleset_configuration;
+#[path = "single/solo_duel.rs"]
+mod solo_duel;
 #[path = "single/spirit_interaction_matrix.rs"]
 mod spirit_interaction_matrix;
 #[path = "single/spirit_rules.rs"]

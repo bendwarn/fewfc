@@ -713,6 +713,13 @@ fn split_earth_selects_a_catalog_formation_and_only_its_next_use_is_ineffective(
         })
     )));
 
+    super::solo_duel::assert_choice_answer(
+        record.state(),
+        &player,
+        ChoiceAnswer::Formation {
+            formation_id: "weapon".to_string(),
+        },
+    );
     let selected = select_record_formation(&mut record, &player, "weapon");
     let suppression = FormationSuppression {
         source: player.clone(),

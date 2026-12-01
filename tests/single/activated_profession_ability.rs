@@ -101,7 +101,18 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
     set_profession(&mut game, "mesmer");
     let first = card(&game, Element::Metal, 1, &[]);
     let second = card(&game, Element::Wood, 1, &[first]);
-    set_hand(&mut game, vec![first, second]);
+    let seeker_card = card(&game, Element::Wood, 3, &[]);
+    set_hand(&mut game, vec![first, second, seeker_card]);
+    let player = PlayerId::new("p1");
+    let offers = |game: &GameState| {
+        OfficialRules::new()
+            .playable_actions(game, &player, &[seeker_card])
+            .unwrap()
+    };
+    assert!(offers(&game).iter().any(|action| matches!(
+        action,
+        PlayableAction::ChangeProfession(candidate) if candidate.profession_id == ProfessionId::new("seeker")
+    )));
 
     let candidate = OfficialRules::new()
         .playable_actions(&game, &PlayerId::new("p1"), &[first, second])
@@ -121,6 +132,19 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
         Some(ActionInputRequirement::VirtualFormationCard { .. })
     ));
 
+    let mut selected = vec![first, second];
+    selected.sort_unstable();
+    super::solo_duel::assert_complete_command(
+        &game,
+        Command::ActivateProfessionAbility {
+            player: PlayerId::new("p1"),
+            ability_id: "illusion".to_string(),
+            cards: selected,
+            target_card: None,
+            declared_element: Some(Element::Water),
+            declared_level: Some(3),
+        },
+    );
     let events = activate(
         &game,
         "illusion",
@@ -141,6 +165,21 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
             .count(),
         1
     );
+    for event in &events {
+        apply_event(&mut game, event);
+    }
+    assert!(
+        offers(&game)
+            .iter()
+            .all(|action| !matches!(action, PlayableAction::ChangeProfession(_)))
+    );
+    assert!(matches!(
+        handle_command(&game, Command::ChangeProfession {
+            player, profession: ProfessionId::new("seeker"), cards: vec![seeker_card],
+        }),
+        Err(GameError::Validation(ValidationError::ProfessionAbilityCannotResolve(reason)))
+            if reason == "formation-requirement"
+    ));
 }
 
 #[test]

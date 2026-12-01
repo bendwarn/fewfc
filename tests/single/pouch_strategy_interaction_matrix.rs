@@ -2252,6 +2252,16 @@ fn pouch_sheep_stealing_matrix_returns_selected_deck_cards_from_the_projected_di
     assert!(discard_cards.is_empty());
     assert!(exchanged.iter().all(|card| deck_cards.contains(card)));
 
+    let mut canonical_exchange = exchanged.clone();
+    canonical_exchange.sort_unstable();
+    super::solo_duel::assert_choice_answer(
+        scenario.record.state(),
+        &scenario.player,
+        ChoiceAnswer::SheepStealing {
+            deck_cards: canonical_exchange.clone(),
+            discard_cards: canonical_exchange,
+        },
+    );
     let answer_events = scenario.answer_sheep_with_same_projected_cards(exchanged.clone());
     let moves = answer_events
         .iter()
@@ -2411,6 +2421,19 @@ fn pouch_chain_sheep_stealing_matrix_recycles_then_sets_aside_the_trigger_from_i
             definition.element != Element::Fire && definition.level.value() != 2
         })
         .expect("the legal recycled deck has a Pouch Card distinct from the Sheep trigger");
+    super::solo_duel::assert_choice_answer(
+        scenario.record.state(),
+        &scenario.player,
+        ChoiceAnswer::Chain {
+            decision: ChainPouchDecision::PlaceAndTrigger {
+                pouch_owner: scenario.player.clone(),
+                pouch_card,
+                decision: SecretStrategyDecision::SheepStealing {
+                    source_card: scenario.sheep_trigger,
+                },
+            },
+        },
+    );
     let chain_events = scenario.answer_chain_with_sheep_stealing(pouch_card);
     assert!(matches!(
         chain_events.as_slice(),
