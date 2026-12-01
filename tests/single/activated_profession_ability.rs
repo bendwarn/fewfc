@@ -155,6 +155,10 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
     )
     .unwrap();
     assert!(matches!(
+        fewfc::application::computer_player::choose_command(&game, &player).unwrap(),
+        Command::ActivateProfessionAbility { ability_id, .. } if ability_id == "illusion"
+    ));
+    assert!(matches!(
         events.first(),
         Some(GameEvent::ProfessionAbilityActivated { ability_id, .. }) if ability_id == "illusion"
     ));

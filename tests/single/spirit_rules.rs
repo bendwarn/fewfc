@@ -296,6 +296,13 @@ fn metal_and_wood_skills_change_hp_consume_power_and_allow_ineffective_recovery(
     let p2 = PlayerId::new("p2");
     let mut blade = charged_spirit_record(Element::Metal, 6, &[], &[]);
     let hp = blade.state().hp.clone();
+    assert!(matches!(
+        fewfc::application::computer_player::choose_command(blade.state(), &p1).unwrap(),
+        Command::UseSpiritSkill {
+            skill: SpiritSkill::FlyingBlade | SpiritSkill::SwordRain,
+            ..
+        }
+    ));
     let events = blade
         .handle(skill_command(&p1, SpiritSkill::FlyingBlade, None, None))
         .unwrap();
@@ -338,6 +345,13 @@ fn metal_and_wood_skills_change_hp_consume_power_and_allow_ineffective_recovery(
     play::change(&mut wood, &p2, "first-wanderer", &[1]);
     play::finish(&mut wood, &p2);
     assert_eq!(wood.state().spirit_for(&p1).unwrap().power, 2);
+    assert!(!matches!(
+        fewfc::application::computer_player::choose_command(wood.state(), &p1).unwrap(),
+        Command::UseSpiritSkill {
+            skill: SpiritSkill::Fragrance,
+            ..
+        }
+    ));
     let events = wood
         .handle(skill_command(&p1, SpiritSkill::Fragrance, None, None))
         .unwrap();

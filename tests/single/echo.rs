@@ -223,6 +223,17 @@ fn lethal_war_fire_uses_direct_hp_loss_and_offers_no_echo_cost() {
     let mut state = configured_state();
     state.hp[1].hp = 10;
     state.hands[0].cards = vec![card(55), card(56), card(57)];
+    let mut shielded = state.clone();
+    shielded
+        .shields
+        .iter_mut()
+        .find(|shield| shield.player == PlayerId::new("p2"))
+        .unwrap()
+        .value = 3;
+    assert!(matches!(
+        fewfc::application::computer_player::choose_command(&shielded, &PlayerId::new("p1")).unwrap(),
+        Command::PerformFormation { formation_id, .. } if formation_id == "echo:war-fire"
+    ));
 
     let events = handle_command(
         &state,

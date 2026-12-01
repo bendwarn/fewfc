@@ -3339,6 +3339,18 @@ fn pouch_chain_deceive_heaven_matrix_places_before_triggering_the_typed_temporar
         .expect("legal Chain must create its typed choice")
         .choice_id;
 
+    let computer =
+        fewfc::application::computer_player::choose_command(record.state(), &p1).unwrap();
+    assert!(matches!(
+        computer,
+        Command::AnswerChoice {
+            answer: ChoiceAnswer::Chain {
+                decision: ChainPouchDecision::PlaceAndTrigger { .. }
+            },
+            ..
+        }
+    ));
+
     // interaction：同一個 AnswerChoice 先替換 Pouch，才用不同的四級火行 trigger
     // 解析 Deceive Heaven；兩張牌絕不能是同一張。
     let events = record

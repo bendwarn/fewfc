@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Debug;
 use std::time::{Duration, Instant};
 
 use fewfc::application::GameRecord;
-use fewfc::application::computer_player::{Decision, decision_for, score};
+use fewfc::application::computer_player::{Decision, choose_command, decision_for};
 use fewfc::domain::{
     CardInstanceId, ChoiceAnswer, Command, Element, GameEvent, GameOutcome, GamePreparationStage,
     GameState, GameStatus, Phase, Player, PlayerId, RuleModuleId, RuleVersion, TeamId,
@@ -91,22 +91,21 @@ fn decision_player(state: &GameState) -> Check<&PlayerId> {
 }
 
 fn choose(
+    state: &GameState,
     decision: &Decision,
     player: &PlayerId,
     heuristic: &PlayerId,
-    catalog: &HashMap<CardInstanceId, (Element, i32)>,
     seed: u64,
-) -> usize {
+) -> Check<usize> {
     if player != heuristic {
-        return StdRng::seed_from_u64(seed).random_range(0..decision.candidates.len());
+        return Ok(StdRng::seed_from_u64(seed).random_range(0..decision.candidates.len()));
     }
+    let selected = choose_command(state, player)?;
     decision
         .candidates
         .iter()
-        .enumerate()
-        .max_by_key(|(_, candidate)| score(decision, candidate, |card| catalog[&card]))
-        .unwrap()
-        .0
+        .position(|candidate| candidate.command == selected)
+        .ok_or_else(|| format!("線上電腦選到完整命令之外的命令：{selected:?}"))
 }
 
 fn run_duel(
@@ -144,21 +143,6 @@ fn run_duel(
         modules.to_vec(),
         Vec::new(),
     ))?;
-    let catalog = setup
-        .card_instances
-        .iter()
-        .map(|card| {
-            let definition = setup
-                .card_defs
-                .iter()
-                .find(|definition| definition.id == card.definition)
-                .expect("官方牌表的牌面資料必須存在");
-            (
-                card.instance,
-                (definition.element, definition.level.value() as i32),
-            )
-        })
-        .collect();
     let mut record = check(GameRecord::start_with_deck_preparation(
         setup,
         &mut SeededDeckPreparation::new(seeds.random()),
@@ -217,7 +201,13 @@ fn run_duel(
         metrics.candidates += decision.candidates.len();
         metrics.max_candidates = metrics.max_candidates.max(decision.candidates.len());
         let decision_seed = policy_seed.wrapping_add(record.recorded_event_count() as u64);
-        let index = choose(&decision, &player, &heuristic, &catalog, decision_seed);
+        let index = choose(
+            record.state(),
+            &decision,
+            &player,
+            &heuristic,
+            decision_seed,
+        )?;
         let selected = &decision.candidates[index];
         let command = trusted_command(record.state(), selected, &mut shuffle)?;
         metrics.hidden_hand_samples += usize::from(selected.needs_random_hand());
@@ -254,7 +244,14 @@ fn run_duel(
             let resumed = decision_for(restored.state(), &player)?;
             if record.state() != restored.state()
                 || decision != resumed
-                || index != choose(&resumed, &player, &heuristic, &catalog, decision_seed)
+                || index
+                    != choose(
+                        restored.state(),
+                        &resumed,
+                        &player,
+                        &heuristic,
+                        decision_seed,
+                    )?
             {
                 return Err("存檔重載後，待選擇或策略決策不同".into());
             }
@@ -285,6 +282,97 @@ fn restore_record(record: &GameRecord) -> Check<GameRecord> {
         record,
     );
     check(check(PersistedGameRecord::from_json(&check(saved.to_json())?))?.to_record())
+}
+
+#[test]
+fn computer_conserves_cards_against_a_small_shield_and_respects_environment_healing() {
+    use fewfc::domain::FIVE_DIRECTIONS_LEGEND_MODULE_ID;
+
+    let attacker = PlayerId::new("attacker");
+    let defender = PlayerId::new("defender");
+    let shape = fewfc::domain::GameSetup::two_player(attacker.clone(), defender.clone(), 100);
+    let rules = OfficialRules::new();
+    let setup = rules
+        .configure_game(
+            shape.players,
+            shape.turn_order,
+            vec![RuleModuleId::new(FIVE_DIRECTIONS_LEGEND_MODULE_ID)],
+        )
+        .unwrap();
+    let get_card = |element, level| {
+        setup
+            .card_instances
+            .iter()
+            .find(|card| {
+                setup.card_defs.iter().any(|definition| {
+                    definition.id == card.definition
+                        && definition.element == element
+                        && definition.level.value() == level
+                })
+            })
+            .unwrap()
+            .instance
+    };
+    let small_attack = get_card(Element::Metal, 1);
+    let start = |fourth| {
+        let mut deck = vec![
+            small_attack,
+            get_card(Element::Metal, 4),
+            get_card(Element::Metal, 5),
+            fourth,
+        ];
+        let rest = rules
+            .official_deck_order(&setup)
+            .unwrap()
+            .into_iter()
+            .filter(|card| !deck.contains(card))
+            .collect::<Vec<_>>();
+        deck.extend(rest);
+        let mut record = GameRecord::start(setup.clone(), deck).unwrap();
+        record.advance_until_decision().unwrap();
+        record.state().clone()
+    };
+    let mut water_environment = start(get_card(Element::Wood, 2));
+    assert!(
+        matches!(choose_command(&water_environment, &attacker).unwrap(),
+        Command::PerformFormation { formation_id, .. } if formation_id == "triple-metal")
+    );
+    water_environment.environment = Some(Element::Water);
+    assert!(
+        matches!(choose_command(&water_environment, &attacker).unwrap(),
+        Command::PerformFormation { formation_id, .. } if formation_id == "wood-strike" || formation_id == "weapon")
+    );
+
+    let mut shielded = start(get_card(Element::Metal, 2));
+    shielded
+        .shields
+        .iter_mut()
+        .find(|shield| shield.player == defender)
+        .unwrap()
+        .value = 3;
+    let normal_hp_command = choose_command(&shielded, &attacker).unwrap();
+    shielded.hp[1].hp = 5;
+    let command = choose_command(&shielded, &attacker).unwrap();
+    assert_eq!(command, normal_hp_command);
+    assert!(
+        matches!(&command, Command::PerformFormation { formation_id, cards, .. }
+        if formation_id == "metal-strike" && cards == &[small_attack]),
+        "{command:?}"
+    );
+    for event in rules.decide_command(&shielded, command).unwrap() {
+        fewfc::application::apply_event(&mut shielded, &event);
+    }
+    loop {
+        let events = rules.advance_automatic(&shielded).unwrap();
+        if events.is_empty() {
+            break;
+        }
+        for event in events {
+            fewfc::application::apply_event(&mut shielded, &event);
+        }
+    }
+    assert_eq!(shielded.hp[1].hp, 5);
+    assert!(shielded.shields.iter().all(|shield| shield.value == 0));
 }
 
 #[test]
@@ -384,6 +472,9 @@ fn check_opening_privacy(state: &GameState, player: &PlayerId, original: &Decisi
         .cards[0] = replacement;
     if *original != decision_for(&altered, player)? {
         return Err("變更開局隱藏手牌與牌序後，策略輸入有差異".into());
+    }
+    if choose_command(state, player)? != choose_command(&altered, player)? {
+        return Err("只改變隱藏資訊時，線上電腦選了不同的命令".into());
     }
     Ok(())
 }

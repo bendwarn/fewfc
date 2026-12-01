@@ -8,8 +8,8 @@ use crate::public_view::{
     state_for,
 };
 use crate::rules::{
-    ActionInputRequirement, ImmediateEffect, OfficialRules, PlayableAction, RuleConsequence,
-    SecretStrategyOption, SpiritSkillEffect, TrustedRandomness,
+    ActionInputRequirement, ImmediateEffect, MainPhaseCommandRole, OfficialRules, PlayableAction,
+    RuleConsequence, SecretStrategyOption, SpiritSkillEffect, TrustedRandomness,
 };
 use std::fmt::Debug;
 
@@ -22,16 +22,13 @@ fn check<T>(result: Result<T, impl Debug>) -> Check<T> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub command: Command,
-    pub effect: Option<ImmediateEffect>,
+    pub(super) consequences: Vec<RuleConsequence>,
+    pub(super) role: Option<MainPhaseCommandRole>,
     pub random_hand_count: Option<usize>,
 }
 
 impl Candidate {
     fn new(command: Command, detail: &[RuleConsequence]) -> Self {
-        let effect = detail.iter().find_map(|consequence| match consequence {
-            RuleConsequence::ImmediateEffect { effect, .. } => Some(effect.clone()),
-            _ => None,
-        });
         let random_hand_count = detail.iter().find_map(|consequence| match consequence {
             RuleConsequence::TrustedRandomness {
                 operation: TrustedRandomness::SelectHiddenHandCards { count },
@@ -48,7 +45,8 @@ impl Candidate {
         });
         Self {
             command,
-            effect,
+            consequences: detail.to_vec(),
+            role: None,
             random_hand_count,
         }
     }
@@ -60,6 +58,7 @@ impl Candidate {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Decision {
+    pub(super) player: PlayerId,
     pub view: PublicGameState,
     pub candidates: Vec<Candidate>,
 }
@@ -98,12 +97,7 @@ pub(super) fn decision_for_policy(
             }
             _ => {}
         }
-        let rules = OfficialRules::new();
-        let chain_options = if exhaustive {
-            rules.pending_chain_strategy_options(state, player)
-        } else {
-            Vec::new()
-        };
+        let chain_options = OfficialRules::new().pending_chain_strategy_options(state, player);
         choice_answers(
             choice,
             *reason == PublicPendingChoicePresentation::Chaos,
@@ -178,11 +172,20 @@ pub(super) fn decision_for_policy(
     if candidates.is_empty() {
         return Err("可決策的局面沒有完整命令".into());
     }
-    Ok(Decision { view, candidates })
+    Ok(Decision {
+        player: player.clone(),
+        view,
+        candidates,
+    })
 }
 
 fn complete_offer(offer: PlayableAction, player: &PlayerId) -> Vec<Candidate> {
-    let new = |command, detail: &[RuleConsequence]| Candidate::new(command, detail);
+    let role = offer.command_role();
+    let new = |command, detail: &[RuleConsequence]| {
+        let mut candidate = Candidate::new(command, detail);
+        candidate.role = Some(role);
+        candidate
+    };
     match offer {
         PlayableAction::PerformFormation(formation) => {
             let mut declared_targets = formation.declared_targets;
@@ -379,6 +382,7 @@ fn choice_answers<'a>(
         } => {
             let mut answers = Vec::new();
             for owner in pouch_owners {
+                let mut paired_strategies = Vec::new();
                 for &pouch_card in deck_cards {
                     answers.push(ChoiceAnswer::Chain {
                         decision: ChainPouchDecision::PlaceOnly {
@@ -396,6 +400,14 @@ fn choice_answers<'a>(
                             && deck_cards.len() + chain_discard_supply < 4
                         {
                             continue;
+                        }
+                        // 線上保留每種秘計的來源與輸入，只省略同一秘計的重複放置組合。
+                        let key = (option.source_card(), option.strategy());
+                        if !exhaustive {
+                            if paired_strategies.contains(&key) {
+                                continue;
+                            }
+                            paired_strategies.push(key);
                         }
                         answers.extend(strategy_decisions(option).into_iter().map(|decision| {
                             ChoiceAnswer::Chain {
@@ -417,7 +429,7 @@ fn choice_answers<'a>(
             discard_cards,
             ..
         } => {
-            let deck = deck_cards
+            let mut deck = deck_cards
                 .iter()
                 .copied()
                 .filter(|card| card != source_card)
@@ -426,13 +438,18 @@ fn choice_answers<'a>(
                 if deck.len() < 2 {
                     return Vec::new();
                 }
-                let taken = deck[..2].to_vec();
-                let returned = discard_cards
+                let level = |card| card_def(card).level.value();
+                deck.sort_by_key(|&card| level(card));
+                let mut taken = deck[..2].to_vec();
+                taken.sort_unstable();
+                let mut discard = discard_cards
                     .iter()
                     .chain(&taken)
                     .copied()
-                    .take(2)
-                    .collect();
+                    .collect::<Vec<_>>();
+                discard.sort_by_key(|&card| std::cmp::Reverse(level(card)));
+                let mut returned = discard[..2].to_vec();
+                returned.sort_unstable();
                 return vec![ChoiceAnswer::SheepStealing {
                     deck_cards: taken,
                     discard_cards: returned,

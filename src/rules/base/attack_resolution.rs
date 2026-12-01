@@ -788,12 +788,36 @@ fn attack_point_breakdown(
         };
     };
 
+    elemental_attack_point_breakdown(
+        current_element,
+        base_points,
+        if skip_interaction {
+            None
+        } else {
+            previous_formation_element(state, target)
+        },
+        state
+            .environment
+            .filter(|_| state.has_rule_module(FIVE_DIRECTIONS_LEGEND_MODULE_ID)),
+        skip_interaction,
+        prevent_environment_recovery,
+        prevent_environment_doubling,
+    )
+}
+
+pub(crate) fn elemental_attack_point_breakdown(
+    current_element: Element,
+    base_points: i32,
+    previous_element: Option<Element>,
+    environment: Option<Element>,
+    skip_interaction: bool,
+    prevent_environment_recovery: bool,
+    prevent_environment_doubling: bool,
+) -> AttackPointBreakdown {
     let mut amount = base_points;
     let mut environment_effect = EnvironmentAttackEffect::None;
     let mut environment_converts_to_healing = false;
-    if state.has_rule_module(FIVE_DIRECTIONS_LEGEND_MODULE_ID)
-        && let Some(environment) = state.environment
-    {
+    if let Some(environment) = environment {
         if current_element == environment && !prevent_environment_doubling {
             amount *= 2;
             environment_effect =
@@ -818,7 +842,7 @@ fn attack_point_breakdown(
         };
     }
 
-    let interaction = match previous_formation_element(state, target) {
+    let interaction = match previous_element {
         Some(previous_element) if current_element == previous_element => ElementInteraction::Same,
         Some(previous_element) if generates(current_element, previous_element) => {
             ElementInteraction::Generating
