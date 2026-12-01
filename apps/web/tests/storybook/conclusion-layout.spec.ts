@@ -103,6 +103,10 @@ for (const width of [1366, 390]) {
     await page.goto(`/iframe.html?id=${encodeURIComponent('頁面-完整功能頁')}--replay-finished&viewMode=story`)
     const panel = page.getByRole('region', { name: '對局結算' })
     await expect(panel).toBeVisible()
+    const opponentHealth = page.getByRole('meter', { name: '對方隊伍 HP' })
+    const ownHealth = page.getByRole('meter', { name: '我方隊伍 HP' })
+    await expect(opponentHealth.locator('span')).toHaveCSS('background-color', 'rgb(165, 44, 44)')
+    await expect(ownHealth.locator('span')).toHaveCSS('background-color', 'rgb(131, 165, 44)')
     if (width > 900) {
       await expect(page.locator('.event-panel').getByRole('heading', { name: '戰局紀錄' })).toBeVisible()
     } else {
@@ -115,6 +119,8 @@ for (const width of [1366, 390]) {
     }
     await page.getByRole('button', { name: '上一步', exact: true }).click()
     await expect(page.getByRole('region', { name: '對局結算' })).toHaveCount(0)
+    await expect(opponentHealth.locator('span')).toHaveCSS('background-color', 'rgb(44, 165, 44)')
+    await expect(ownHealth.locator('span')).toHaveCSS('background-color', 'rgb(44, 165, 44)')
     await page.getByRole('button', { name: '最後一步', exact: true }).click()
     await expect(panel).toBeVisible()
     expect(await panel.evaluate(el => getComputedStyle(el).animationName)).toBe('none')

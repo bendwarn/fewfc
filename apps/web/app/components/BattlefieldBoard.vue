@@ -36,26 +36,21 @@
     </header>
 
     <div class="team-hp-strip" role="group" aria-label="隊伍生命值">
-      <div
-        v-for="entry in teamHpEntries"
-        :key="entry.team"
-        class="team-hp-card battle-glass"
-        :class="`team-hp-${entry.index % 2}`"
-      >
-        <span class="team-hp-orb" aria-hidden="true" />
+      <div v-for="entry in teamHpEntries" :key="entry.team" class="team-hp-card battle-glass">
+        <span class="team-hp-label">{{ entry.label }}</span>
         <strong class="team-hp-value">
-          <span class="sr-only">{{ teamAriaLabel(entry.team, entry.index) }} </span>
           {{ entry.hp }}<small> / {{ entry.initialHp }}</small>
         </strong>
         <div
           class="team-hp-meter"
           role="meter"
-          :aria-label="teamAriaLabel(entry.team, entry.index)"
+          :aria-label="`${entry.label}隊伍 HP`"
           :aria-valuemin="0"
           :aria-valuemax="entry.initialHp"
           :aria-valuenow="entry.hp"
+          :style="{ '--team-hp-percent': entry.ratio }"
         >
-          <span :style="{ width: `${entry.ratio}%` }" />
+          <span />
         </div>
       </div>
     </div>
@@ -463,18 +458,19 @@ const expandedSeatColumns = computed(() => {
 })
 const perspectiveTeam = computed(() => props.anchorPlayer ? teamForPlayer(props.anchorPlayer) : '')
 const teamHpEntries = computed(() => {
+  const ownTeam = perspectiveTeam.value
   const entries = props.state.hp.map((entry, index) => {
     const initialHp = props.state.initialHp.find(candidate => candidate.team === entry.team)?.hp ?? 0
     return {
       team: entry.team,
+      label: ownTeam ? entry.team === ownTeam ? '我方' : '對方' : `第 ${index + 1} 隊`,
       hp: entry.hp,
       initialHp,
       ratio: initialHp > 0 ? Math.max(0, Math.min(100, (entry.hp / initialHp) * 100)) : 0,
-      index,
     }
   })
-  if (!perspectiveTeam.value) return entries
-  const ownEntry = entries.find(entry => entry.team === perspectiveTeam.value)
+  if (!ownTeam) return entries
+  const ownEntry = entries.find(entry => entry.team === ownTeam)
   return ownEntry ? [...entries.filter(entry => entry !== ownEntry), ownEntry] : entries
 })
 const battlefieldStyle = computed(() => {
@@ -809,13 +805,6 @@ function teamLabel(player: PlayerId) {
   const index = props.state.hp.findIndex(entry => entry.team === team)
   return index >= 0 ? `隊伍 ${index + 1}` : '隊伍'
 }
-function teamAriaLabel(team: TeamId, index: number) {
-  const anchorTeam = perspectiveTeam.value
-  const relation = anchorTeam
-    ? team === anchorTeam ? '我方' : '對方'
-    : `第 ${index + 1} 隊`
-  return `${relation}隊伍 HP`
-}
 function handCount(player: PlayerId) { const cards = props.state.hands.find(entry => entry.player === player)?.cards; return !cards ? 0 : cards.kind === 'hidden' ? cards.count : cards.cards.length }
 function teamStar(team: TeamId) { return props.state.teamStars.find(entry => entry.team === team)?.star }
 function starHistoryLabel(player: PlayerId) { return (props.state.starHistories.find(entry => entry.player === player)?.stars ?? []).map(cardElementGlyph).join('、') }
@@ -907,14 +896,12 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .environment-chip { @apply absolute right-0 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-semibold; border: 1px solid color-mix(in srgb, var(--battle-accent) 46%, var(--glass-stroke)); background: var(--glass-surface); color: var(--app-text); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 .environment-chip i { @apply grid size-5 place-items-center rounded-full not-italic; background: color-mix(in srgb, var(--battle-accent) 22%, transparent); color: var(--battle-accent); }
 .team-hp-strip { @apply relative z-1 col-span-3 flex min-w-0 items-center justify-center gap-3; grid-row: 2; }
-.team-hp-card { @apply grid min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5; grid-template-columns: 9px auto minmax(0, 1fr); max-width: 420px; }
-.team-hp-orb { width: 8px; height: 8px; border-radius: 50%; background: #d68174; box-shadow: 0 0 10px rgba(214,129,116,.6); }
-.team-hp-1 .team-hp-orb { background: #78bdad; box-shadow: 0 0 10px rgba(120,189,173,.6); }
+.team-hp-card { @apply grid min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5; grid-template-columns: auto auto minmax(0, 1fr); max-width: 420px; }
+.team-hp-label { @apply whitespace-nowrap font-bold; color: var(--app-text); font-size: 12px; }
 .team-hp-value { @apply whitespace-nowrap; color: var(--app-text); font-size: 15px; font-variant-numeric: tabular-nums; }
 .team-hp-value small { color: var(--stage-text-soft); font-size: 12px; }
 .team-hp-meter { height: 8px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--app-text) 13%, transparent); }
-.team-hp-meter span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #b65f56, #e69b86); transition: width .24s ease; }
-.team-hp-1 .team-hp-meter span { background: linear-gradient(90deg, #478a83, #8dcbbc); }
+.team-hp-meter span { display: block; width: calc(var(--team-hp-percent) * 1%); height: 100%; border-radius: inherit; background-color: hsl(calc(var(--team-hp-percent) * 1.2) 58% 41%); transition: width .24s ease, background-color .24s ease; }
 .player-seat { @apply relative z-1 grid min-h-0 min-w-0 items-center gap-x-2; --player-identity-width: clamp(100px, 10vw, 148px); border-radius: 24px; padding: 12px 16px; transition: border-color .2s ease, box-shadow .2s ease; }
 .seat-top { grid-row: 3; grid-column: var(--compact-column); grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) auto; }
 .seat-bottom { grid-row: 5; grid-column: 1 / -1; grid-template-columns: var(--player-identity-width) minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); gap: 6px; }
@@ -1107,8 +1094,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .environment-chip { top: 0; right: 0; gap: 0; width: 26px; height: 26px; justify-content: center; padding: 0; overflow: hidden; font-size: 0; }
   .environment-chip i { width: 20px; height: 20px; font-size: 9px; }
   .team-hp-strip { gap: 6px; }
-  .team-hp-card { grid-template-columns: 7px auto minmax(0, 1fr); gap: 5px; padding: 5px 7px; border-radius: 10px; }
-  .team-hp-orb { width: 6px; height: 6px; }
+  .team-hp-card { gap: 5px; padding: 5px 7px; border-radius: 10px; }
+  .team-hp-label { font-size: 10px; }
   .team-hp-value { font-size: 10px; }
   .team-hp-value small { font-size: 8px; }
   .team-hp-meter { height: 5px; }

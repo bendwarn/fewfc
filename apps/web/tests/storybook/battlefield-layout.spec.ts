@@ -14,7 +14,10 @@ for (const { story, width, left, right } of [
     await page.setViewportSize({ width, height: 844 })
     await page.goto(visualStory(story))
 
-    const meters = page.getByRole('group', { name: '隊伍生命值' }).getByRole('meter')
+    const healthStrip = page.getByRole('group', { name: '隊伍生命值' })
+    await expect(healthStrip.getByText(left[0].replace(/隊伍 HP$/, ''), { exact: true })).toBeVisible()
+    await expect(healthStrip.getByText(right[0].replace(/隊伍 HP$/, ''), { exact: true })).toBeVisible()
+    const meters = healthStrip.getByRole('meter')
     const leftMeter = meters.nth(0)
     const rightMeter = meters.nth(1)
     await expect(leftMeter).toHaveAccessibleName(left[0])
