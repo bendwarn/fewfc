@@ -220,7 +220,7 @@ fn handle(request: ApiRequest) -> Result<ApiResult, ApiError> {
                 return Err(ApiError::Message("電腦決策需要自己的玩家視角".into()));
             }
             let command =
-                crate::application::computer_player::choose_command(record.state(), &player)
+                crate::application::computer_player::choose_record_command(&record, &player)
                     .map_err(ApiError::Message)?;
             return Ok(ApiResult::ComputerDecision {
                 action: computer_action(command)?,

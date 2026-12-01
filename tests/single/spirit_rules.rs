@@ -363,6 +363,40 @@ fn metal_and_wood_skills_change_hp_consume_power_and_allow_ineffective_recovery(
 }
 
 #[test]
+fn computer_saves_spirit_power_until_flying_blade_can_finish_through_a_shield() {
+    let p1 = PlayerId::new("p1");
+    let p2 = PlayerId::new("p2");
+    let record = charged_spirit_record(Element::Metal, 4, &[], &[]);
+    let mut state = record.state().clone();
+    let choose = fewfc::application::computer_player::choose_command;
+    assert!(!matches!(
+        choose(&state, &p1).unwrap(),
+        Command::UseSpiritSkill { .. }
+    ));
+
+    state.hp[1].hp = 10;
+    state
+        .shields
+        .iter_mut()
+        .find(|entry| entry.player == p2)
+        .unwrap()
+        .value = 3;
+    let winner = state.hp[0].team.clone();
+    let command = choose(&state, &p1).unwrap();
+    assert_eq!(
+        command,
+        skill_command(&p1, SpiritSkill::FlyingBlade, None, None)
+    );
+    for event in handle_command(&state, command).unwrap() {
+        apply_event(&mut state, &event);
+    }
+    assert!(matches!(
+        state.status,
+        GameStatus::Finished { conclusion } if conclusion.outcome == GameOutcome::Winner(winner)
+    ));
+}
+
+#[test]
 fn water_skills_move_cards_and_add_turn_draw_bonus() {
     let p1 = PlayerId::new("p1");
     let selected = CardInstanceId::new(55);

@@ -688,7 +688,7 @@ fn player_team(state: &GameState, player: &PlayerId) -> GameResult<TeamId> {
     TurnOrderTargets::new(state).team_of(player)
 }
 
-fn compute_attack_points(
+pub(crate) fn compute_attack_points(
     state: &GameState,
     attacker: &PlayerId,
     formula: &PointFormula,

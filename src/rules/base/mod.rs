@@ -756,12 +756,7 @@ fn next_turn_draw_event(state: &GameState) -> GameResult<Option<GameEvent>> {
         return Ok(Some(event));
     }
 
-    let draw_bonus = state
-        .turn_draw_bonus_by_player
-        .get(&player)
-        .copied()
-        .unwrap_or(0);
-    let draw_count = (state.base_draw + draw_bonus).min(available_space) + 1;
+    let draw_count = turn_draw_count(state, &player, hand.len());
     let pile = if state.uses_personal_decks() {
         RandomnessDeck::Player(player.clone())
     } else {
@@ -788,6 +783,19 @@ fn next_turn_draw_event(state: &GameState) -> GameResult<Option<GameEvent>> {
         allowed_discards: drawn_cards.clone(),
         drawn_cards,
     }))
+}
+
+pub(crate) fn turn_draw_count(state: &GameState, player: &PlayerId, hand_size: usize) -> usize {
+    let available_space = state.hand_limit.saturating_sub(hand_size);
+    if available_space == 0 || player_has_status(state, player, "CannotDraw") {
+        return 0;
+    }
+    let bonus = state
+        .turn_draw_bonus_by_player
+        .get(player)
+        .copied()
+        .unwrap_or(0);
+    (state.base_draw + bonus).min(available_space) + 1
 }
 
 fn decide_command_with_base_ruleset(

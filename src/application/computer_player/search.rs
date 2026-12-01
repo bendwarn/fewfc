@@ -1,0 +1,313 @@
+use super::{
+    Candidate, Decision, HandCountCurve, commands, knowledge::HandKnowledge, rollout,
+    scoring::Scoring,
+};
+use crate::application::apply_event;
+use crate::domain::{
+    Command, GameError, GameEvent, GameOutcome, GameState, GameStatus, Phase, PlayerId,
+    SecretStrategyDecision, SpiritSkill, ValidationError,
+};
+use crate::rules::{
+    ImmediateEffect, MainPhaseCommandRole, OfficialRules, ProfessionAbilityEffect, RuleConsequence,
+};
+use std::cmp::Reverse;
+
+const EFFECT_DEPTH: usize = 2;
+const ROOT_BRANCHES_PER_KIND: usize = 2;
+const CHILD_BRANCHES_PER_KIND: usize = 1;
+const TERMINAL_VALUE: i32 = 100_000;
+const ROOT_ACTIONS: usize = 3;
+
+pub(super) struct Plan {
+    pub estimate: i32,
+    pub commands: Vec<Command>,
+    pub draw: Option<rollout::DrawForecast>,
+    pub complete: bool,
+}
+
+pub(super) fn choose(
+    state: &GameState,
+    player: &PlayerId,
+    knowledge: &HandKnowledge,
+    curve: HandCountCurve,
+) -> Result<Candidate, String> {
+    let decision = commands::decision_for_policy(state, player, false)?;
+    let depth = if state.phase == Phase::ActiveEffects {
+        EFFECT_DEPTH
+    } else {
+        0
+    };
+    let rules = OfficialRules::new();
+    let plans = plans(
+        &rules,
+        state,
+        &decision,
+        knowledge,
+        curve,
+        depth,
+        ROOT_ACTIONS,
+    )?;
+    let index = if depth > 0 && decision.view.pending_choice.is_none() {
+        rollout::choose(&rules, state, &decision, knowledge, curve, &plans).unwrap_or(0)
+    } else {
+        0
+    };
+    let command = plans
+        .get(index)
+        .and_then(|plan| plan.commands.first())
+        .ok_or("電腦找不到可提交的命令")?;
+    decision
+        .candidates
+        .into_iter()
+        .find(|candidate| &candidate.command == command)
+        .ok_or_else(|| "電腦選招未對應目前可用的命令".into())
+}
+
+pub(super) fn quick_command(
+    rules: &OfficialRules,
+    state: &GameState,
+    player: &PlayerId,
+    knowledge: &HandKnowledge,
+    curve: HandCountCurve,
+) -> Option<Command> {
+    let decision = commands::decision_for_policy(state, player, false).ok()?;
+    plans(rules, state, &decision, knowledge, curve, 0, 1)
+        .ok()?
+        .into_iter()
+        .next()?
+        .commands
+        .into_iter()
+        .next()
+}
+
+fn plans(
+    rules: &OfficialRules,
+    state: &GameState,
+    decision: &Decision,
+    knowledge: &HandKnowledge,
+    curve: HandCountCurve,
+    depth: usize,
+    main_limit: usize,
+) -> Result<Vec<Plan>, String> {
+    let scoring = Scoring::new(decision, |card| {
+        let definition = state.card_def(card).expect("候選命令使用的牌面必須存在");
+        (definition.element, definition.level.value() as i32)
+    })
+    .with_state(state)
+    .with_knowledge(knowledge)
+    .with_hand_curve(curve);
+    let position = scoring.position_value();
+    let mut candidates = decision
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (scoring.candidate(candidate), index, candidate))
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by_key(|(score, index, _)| Reverse((*score, *index)));
+    let mut selection = Vec::new();
+    for &(score, _, candidate) in &candidates {
+        if candidate.role == Some(MainPhaseCommandRole::ActiveEffect) {
+            continue;
+        }
+        if validate(rules, state, candidate)?.is_some() {
+            selection.push(Plan {
+                estimate: position + score,
+                commands: vec![candidate.command.clone()],
+                draw: rollout::DrawForecast::new(state, &scoring, decision, candidate),
+                complete: candidate.role == Some(MainPhaseCommandRole::Action)
+                    && !candidate.needs_random_hand(),
+            });
+            if selection.len() == main_limit {
+                break;
+            }
+        }
+    }
+    if depth == 0 {
+        return Ok(selection);
+    }
+
+    // 固定每種效果的分支數，避免同一能力的大量選牌組合擠掉其他戰術。
+    let mut expanded = [0; 4];
+    let limit = if depth == EFFECT_DEPTH {
+        ROOT_BRANCHES_PER_KIND
+    } else {
+        CHILD_BRANCHES_PER_KIND
+    };
+    for (estimate, _, candidate) in candidates {
+        let Some(kind) = effect_kind(candidate) else {
+            continue;
+        };
+        if expanded[kind] >= limit {
+            continue;
+        }
+        let Some(events) = validate(rules, state, candidate)? else {
+            continue;
+        };
+        if matches!(
+            candidate.command,
+            Command::UseSpiritSkill {
+                skill: SpiritSkill::Fragrance | SpiritSkill::Bloom,
+                ..
+            }
+        ) && events.iter().any(|event| {
+            matches!(event, GameEvent::HpChanged { change } if change.effective_delta() == 0)
+        }) && !events.iter().any(|event| {
+            matches!(event, GameEvent::AutomaticBloomsResolved { .. } | GameEvent::GameEnded { .. })
+        }) {
+            continue;
+        }
+        expanded[kind] += 1;
+        let projected = project_effect(state, candidate, &events);
+        let mut plan = if let Some(projected) = projected {
+            match &projected.status {
+                GameStatus::Finished { conclusion } => Plan {
+                    estimate: match &conclusion.outcome {
+                        GameOutcome::Winner(team) if scoring.ally_team(team) => TERMINAL_VALUE,
+                        GameOutcome::Winner(_) => -TERMINAL_VALUE,
+                        GameOutcome::Draw => 0,
+                    },
+                    commands: Vec::new(),
+                    draw: None,
+                    complete: true,
+                },
+                _ => {
+                    let next = commands::decision_for_policy(&projected, &decision.player, false)?;
+                    let mut updated = knowledge.clone();
+                    updated.observe(&decision.player, &events);
+                    let Some(plan) =
+                        plans(rules, &projected, &next, &updated, curve, depth - 1, 1)?
+                            .into_iter()
+                            .next()
+                    else {
+                        continue;
+                    };
+                    plan
+                }
+            }
+        } else {
+            // 未知抽牌、對手暗牌及待回答選擇都在此截斷，只採用公開效果的估值。
+            Plan {
+                estimate: if matches!(
+                    candidate.command,
+                    Command::UseSpiritSkill {
+                        skill: SpiritSkill::EvilGaze,
+                        ..
+                    }
+                ) {
+                    selection.first().map_or(position, |plan| plan.estimate)
+                } else {
+                    position
+                } + scoring.opaque_effect_value(candidate, estimate),
+                commands: Vec::new(),
+                draw: None,
+                complete: false,
+            }
+        };
+        plan.estimate -= 1;
+        plan.commands.insert(0, candidate.command.clone());
+        selection.push(plan);
+    }
+    selection.sort_by_key(|plan| Reverse(plan.estimate));
+    Ok(selection)
+}
+
+fn validate(
+    rules: &OfficialRules,
+    state: &GameState,
+    candidate: &Candidate,
+) -> Result<Option<Vec<GameEvent>>, String> {
+    match rules.decide_command(state, candidate.command.clone()) {
+        Ok(events) => Ok(Some(events)),
+        Err(GameError::Validation(ValidationError::TrustedRandomSelectionRequired { .. })) => {
+            Ok(Some(Vec::new()))
+        }
+        Err(GameError::Validation(_)) => Ok(None),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+fn effect_kind(candidate: &Candidate) -> Option<usize> {
+    if candidate.role != Some(MainPhaseCommandRole::ActiveEffect) {
+        return None;
+    }
+    match candidate.command {
+        Command::ActivateProfessionAbility { .. } => Some(0),
+        Command::UseSpiritSkill { .. } => Some(1),
+        Command::TriggerSecretStrategy { .. } => Some(2),
+        Command::RetrievePreviousTurnDiscard { .. } => Some(3),
+        _ => None,
+    }
+}
+
+fn project_effect(
+    state: &GameState,
+    candidate: &Candidate,
+    events: &[GameEvent],
+) -> Option<GameState> {
+    use ProfessionAbilityEffect::*;
+    let known = match &candidate.command {
+        Command::ActivateProfessionAbility { .. } => candidate.consequences.iter().any(|effect| {
+            matches!(
+                effect,
+                RuleConsequence::ImmediateEffect {
+                    effect: ImmediateEffect::ActivateProfessionAbility {
+                        effect: DamagePreviousTeamByCardLevelTimes { .. }
+                            | IncreaseTurnDraw { .. }
+                            | CreateVirtualFormationCard { .. }
+                            | ApplyYangAura
+                            | PrepareFormationDrawBonus
+                            | PrepareCardWithLevelBonus { .. }
+                            | PrepareMeteorEffect
+                            | RetrievePreviousPlayerDiscardForProfessionUse
+                            | RetrievePreviousPlayerDiscard
+                            | ApplyShuffleRecovery
+                            | PrepareCardAtDeclaredLevel,
+                    },
+                    ..
+                }
+            )
+        }),
+        Command::UseSpiritSkill { skill, .. } => matches!(
+            skill,
+            SpiritSkill::FlyingBlade
+                | SpiritSkill::SwordRain
+                | SpiritSkill::Fragrance
+                | SpiritSkill::Bloom
+                | SpiritSkill::Flow
+                | SpiritSkill::Vastness
+                | SpiritSkill::Glimmer
+                | SpiritSkill::Splendor
+                | SpiritSkill::StoneShield
+                | SpiritSkill::RockWall
+        ),
+        Command::TriggerSecretStrategy { decision, .. } => matches!(
+            decision,
+            SecretStrategyDecision::NoInput { .. }
+                | SecretStrategyDecision::TargetPlayer { .. }
+                | SecretStrategyDecision::Star { .. }
+                | SecretStrategyDecision::Environment { .. }
+        ),
+        Command::RetrievePreviousTurnDiscard { .. } => true,
+        _ => false,
+    };
+    if !known
+        || events.is_empty()
+        || events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::ChoiceRequested { .. } | GameEvent::RandomnessRequested { .. }
+            )
+        })
+    {
+        return None;
+    }
+    let mut projected = state.clone();
+    for event in events {
+        apply_event(&mut projected, event);
+    }
+    (matches!(projected.status, GameStatus::Finished { .. })
+        || (projected.phase == Phase::ActiveEffects
+            && projected.turn_number == state.turn_number
+            && projected.current_player() == state.current_player()))
+    .then_some(projected)
+}

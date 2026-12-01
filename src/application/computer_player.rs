@@ -1,37 +1,63 @@
-use crate::domain::{Command, GameError, GameState, PlayerId, ValidationError};
-use crate::rules::OfficialRules;
+use crate::application::GameRecord;
+use crate::domain::{Command, GameState, PlayerId};
 
 mod commands;
+mod knowledge;
+mod rollout;
 mod scoring;
+mod search;
 pub use commands::{Candidate, Decision, decision_for};
 pub use scoring::score;
 
-pub fn choose_command(state: &GameState, player: &PlayerId) -> Result<Command, String> {
-    let decision = commands::decision_for_policy(state, player, false)?;
-    let card_def = |card| {
-        let definition = state.card_def(card).expect("候選命令使用的牌面必須存在");
-        (definition.element, definition.level.value() as i32)
-    };
-    let scoring = scoring::Scoring::new(&decision, card_def);
-    let mut candidates = decision
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| (scoring.candidate(candidate), index, candidate))
-        .collect::<Vec<_>>();
-    candidates.sort_unstable_by_key(|(score, index, _)| std::cmp::Reverse((*score, *index)));
-    let rules = OfficialRules::new();
-    for (_, _, candidate) in candidates {
-        match rules.decide_command(state, candidate.command.clone()) {
-            Ok(_)
-            | Err(GameError::Validation(ValidationError::TrustedRandomSelectionRequired {
-                ..
-            })) => {
-                return Ok(candidate.command.clone());
-            }
-            Err(GameError::Validation(_)) => {}
-            Err(error) => return Err(format!("{error:?}")),
-        }
+/// 手牌張數的估值曲線，零張和五張的分數固定供對照。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandCountCurve {
+    #[default]
+    Linear,
+    DiminishingReturns,
+    IncreasingReturns,
+}
+
+impl HandCountCurve {
+    fn adjustment(self, count: usize) -> i32 {
+        let table = match self {
+            Self::Linear => return 0,
+            Self::DiminishingReturns => [0, 4, 6, 6, 4, 0],
+            Self::IncreasingReturns => [0, -4, -6, -6, -4, 0],
+        };
+        table[count.min(5)]
     }
-    Err("電腦找不到可提交的命令".into())
+
+    fn delta(self, before: usize, after: usize) -> i32 {
+        self.adjustment(after) - self.adjustment(before)
+    }
+}
+
+pub fn choose_command(state: &GameState, player: &PlayerId) -> Result<Command, String> {
+    search::choose(
+        state,
+        player,
+        &knowledge::HandKnowledge::default(),
+        HandCountCurve::default(),
+    )
+    .map(|candidate| candidate.command)
+}
+
+pub(crate) fn choose_record_command(
+    record: &GameRecord,
+    player: &PlayerId,
+) -> Result<Command, String> {
+    choose_record_candidate(record, player, HandCountCurve::default())
+        .map(|candidate| candidate.command)
+}
+
+/// 用指定的手牌張數權重選招，並保留執行時需要的可信隨機性資訊。
+pub fn choose_record_candidate(
+    record: &GameRecord,
+    player: &PlayerId,
+    curve: HandCountCurve,
+) -> Result<Candidate, String> {
+    let mut knowledge = knowledge::HandKnowledge::default();
+    knowledge.observe(player, record.events());
+    search::choose(record.state(), player, &knowledge, curve)
 }

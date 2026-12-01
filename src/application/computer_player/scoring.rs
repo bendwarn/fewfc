@@ -1,23 +1,29 @@
-use super::{Candidate, Decision};
+use super::{Candidate, Decision, HandCountCurve, knowledge::HandKnowledge};
 use crate::domain::{
     CardInstanceId, ChainPouchDecision, ChoiceAnswer, Command, DamageTransform, Element,
-    FIVE_DIRECTIONS_LEGEND_MODULE_ID, PlayerId, STAR_MODULE_ID, SecretStrategy,
+    FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PlayerId, STAR_MODULE_ID, SecretStrategy,
     SecretStrategyDecision, SecretStrategyEnvironmentOperation, SecretStrategyStarOperation,
-    StatusOwner, TeamId,
+    SpiritKind, StatusDuration, StatusOwner, TeamId,
 };
 use crate::public_view::{
     PublicCardRefs, PublicGameState, PublicPendingChoice, PublicPendingChoicePresentation,
 };
+use crate::rules::base::attack_resolution::{
+    compute_attack_points, elemental_attack_point_breakdown,
+};
+use crate::rules::pouch::{GOLDEN_CICADA_STATUS, WATCH_FIRE_STATUS};
 use crate::rules::{
-    ActionAttackCategory, ActionCost, AttackCategory, ConsequenceCertainty, EffectAmount,
-    EffectFormula, EffectPlan, FormationEffect, FormationRegistry, ImmediateEffect,
-    MainPhaseCommandRole, ProfessionAbilityEffect, RuleConsequence, SpiritSkillEffect,
+    ActionAttackCategory, ActionCost, AttackCategory, AttackPlanDef, ConsequenceCertainty,
+    DelayedEffect, EffectAmount, EffectFormula, EffectPlan, FormationEffect, FormationRegistry,
+    ImmediateEffect, ProfessionAbilityEffect, RuleConsequence, RuleException, SpiritSkillEffect,
 };
 use std::cell::OnceCell;
 
-const WIN_VALUE: i32 = 10_000;
-const ACTIVE_EFFECT_PRIORITY: i32 = 1_000;
+mod position;
+
+pub(super) const WIN_VALUE: i32 = 10_000;
 const CARD_VALUE: i32 = 8;
+const INFORMATION_PER_CARD: i32 = 2;
 
 // 評分只讀該席可見的資訊、公開的行動後果與候選牌面。
 pub fn score(
@@ -35,6 +41,9 @@ pub(super) struct Scoring<'a, F> {
     next: &'a PlayerId,
     team: &'a TeamId,
     opponent: &'a TeamId,
+    state: Option<&'a GameState>,
+    knowledge: Option<&'a HandKnowledge>,
+    hand_curve: HandCountCurve,
     card_def: F,
     formations: OnceCell<FormationRegistry>,
 }
@@ -55,30 +64,323 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .unwrap()
                 .team
         };
+        let team = team_for(player);
+        let opponent = &view
+            .players
+            .iter()
+            .find(|seat| &seat.team != team)
+            .unwrap()
+            .team;
         Self {
             view,
             player,
             previous,
             next,
-            team: team_for(player),
-            opponent: team_for(previous),
+            team,
+            opponent,
+            state: None,
+            knowledge: None,
+            hand_curve: HandCountCurve::default(),
             card_def,
             formations: OnceCell::new(),
         }
     }
 
+    pub(super) fn with_state(mut self, state: &'a GameState) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    pub(super) fn with_knowledge(mut self, knowledge: &'a HandKnowledge) -> Self {
+        self.knowledge = Some(knowledge);
+        self
+    }
+
+    pub(super) fn with_hand_curve(mut self, hand_curve: HandCountCurve) -> Self {
+        self.hand_curve = hand_curve;
+        self
+    }
+
+    pub(super) fn hand_count_adjustment(&self, before: usize, after: usize) -> i32 {
+        self.hand_curve.delta(before, after)
+    }
+
+    pub(super) fn ally_team(&self, team: &TeamId) -> bool {
+        team == self.team
+    }
+
+    pub(super) fn draw_bonus_value(&self, hand_size: usize) -> i32 {
+        self.player_draw_bonus_value(self.player, hand_size)
+    }
+
+    fn player_draw_bonus_value(&self, player: &PlayerId, hand_size: usize) -> i32 {
+        if self.status_on(player, "CannotDraw") {
+            return 0;
+        }
+        self.state.map_or(0, |state| {
+            let scheduled = state
+                .turn_draw_bonus_by_player
+                .get(player)
+                .copied()
+                .unwrap_or(0);
+            let room = state.hand_limit.saturating_sub(state.base_draw);
+            let card_value = CARD_VALUE + 2 * i32::from(hand_size <= 2);
+            scheduled.min(room) as i32 * card_value
+        })
+    }
+
+    pub(super) fn drawn_card_value(&self, card: CardInstanceId) -> (i32, i32) {
+        let retained = self.card_cost(&[card]);
+        let charge = self
+            .state
+            .and_then(|state| {
+                state.spirit_for(self.player).map(|spirit| {
+                    if spirit.power < 6
+                        && !crate::rules::pouch::spirit_is_suppressed(state, self.player)
+                        && crate::rules::spirit::turn_discard_charges(state, spirit.spirit, card)
+                    {
+                        Self::spirit_reserve(spirit.power + 1) - Self::spirit_reserve(spirit.power)
+                    } else {
+                        0
+                    }
+                })
+            })
+            .unwrap_or(0);
+        (retained, charge - retained)
+    }
+
+    pub(super) fn opaque_effect_value(&self, candidate: &Candidate, estimate: i32) -> i32 {
+        let retained = match &candidate.command {
+            Command::UseSpiritSkill { skill, .. } => self
+                .view
+                .spirits
+                .iter()
+                .find(|spirit| &spirit.player == self.player)
+                .map_or(0, |spirit| {
+                    let cost = crate::rules::spirit::skill_cost(*skill);
+                    Self::spirit_reserve(spirit.power)
+                        - Self::spirit_reserve(spirit.power.saturating_sub(cost))
+                        - 2 * cost as i32
+                }),
+            Command::TriggerSecretStrategy { decision, .. } => {
+                self.pouch_reserve(decision.source_card()) - CARD_VALUE
+            }
+            _ => 0,
+        };
+        estimate - retained
+    }
+
+    // 靈力越接近高階靈技，留到下一回合的價值越高。
+    fn spirit_reserve(power: u32) -> i32 {
+        let power = power.min(6) as i32;
+        if power == 0 {
+            0
+        } else {
+            14 + 3 * power + 2 * power * power
+        }
+    }
+
+    fn pouch_reserve(&self, card: CardInstanceId) -> i32 {
+        13 + self.pouch_value(card)
+    }
+
+    fn status_on(&self, player: &PlayerId, kind: &str) -> bool {
+        self.view.statuses.iter().any(|status| {
+            status.kind == kind
+                && matches!(&status.owner, StatusOwner::Player(owner) if owner == player)
+        })
+    }
+
+    fn remembered_hand_value(&self) -> i32 {
+        self.knowledge.map_or(0, |knowledge| {
+            self.view
+                .hands
+                .iter()
+                .filter(|hand| !self.ally(&hand.player))
+                .map(|hand| {
+                    INFORMATION_PER_CARD
+                        * knowledge.additional_cards(&hand.player, &hand.cards).len() as i32
+                })
+                .sum()
+        })
+    }
+
+    fn hand_inspection_value(&self, player: &PlayerId, count: usize) -> i32 {
+        if self.ally(player) {
+            return 0;
+        }
+        let size = self.hand_size(player);
+        let inspected = size.min(count.try_into().unwrap_or(i32::MAX));
+        if inspected == 0 {
+            return 0;
+        }
+        let unknown = self
+            .view
+            .hands
+            .iter()
+            .find(|hand| &hand.player == player)
+            .map_or(0, |hand| {
+                let unknown = match &hand.cards {
+                    PublicCardRefs::Known(_) => 0,
+                    PublicCardRefs::Hidden { count } => *count,
+                    PublicCardRefs::PartiallyKnown { cards } => {
+                        cards.iter().filter(|card| card.is_none()).count()
+                    }
+                };
+                let remembered = self.knowledge.map_or(0, |knowledge| {
+                    knowledge.additional_cards(player, &hand.cards).len()
+                });
+                unknown.saturating_sub(remembered) as i32
+            });
+        (INFORMATION_PER_CARD * unknown * inspected + size / 2) / size
+    }
+
+    fn inspect_effect_value(&self, player: &PlayerId, count: usize) -> i32 {
+        let information = self.hand_inspection_value(player, count);
+        let inspected = self
+            .hand_size(player)
+            .min(count.try_into().unwrap_or(i32::MAX));
+        if inspected == 0
+            || !self
+                .view
+                .spirits
+                .iter()
+                .any(|spirit| &spirit.player == self.player && spirit.spirit == SpiritKind::Evil)
+        {
+            return information;
+        }
+        // 戲鬧使用被檢視牌的最高牌面等級。候選尚未揭牌時，以檢視張數估計。
+        information + self.damage_to_player(player, 2 * (2 + inspected.min(3)))
+    }
+
+    fn cover_value(&self, formation: &str) -> i32 {
+        self.cover_threat(self.player, Some(formation))
+    }
+
+    fn cover_threat(&self, owner: &PlayerId, formation: Option<&str>) -> i32 {
+        let next = self.next_after(owner);
+        let hand = self.hand_size(next);
+        if self.ally(owner) == self.ally(next)
+            || hand == 0
+            || self.status_on(next, "CannotAct")
+            || self.status_on(next, GOLDEN_CICADA_STATUS)
+        {
+            return 0;
+        }
+        match formation {
+            Some("empty-city") => {
+                let revealed = owner != self.player
+                    || self
+                        .state
+                        .and_then(|state| state.covered_passive(owner))
+                        .is_some_and(|cover| {
+                            matches!(
+                                cover.state,
+                                crate::domain::FormationAreaState::FaceDownWaiting {
+                                    revealed: true,
+                                    ..
+                                }
+                            )
+                        });
+                (!revealed)
+                    .then(|| 2 * hand.min(4) + 2 * i32::from(self.hp(self.team) <= 20))
+                    .unwrap_or(0)
+            }
+            Some(_) => 22,
+            None => 12,
+        }
+    }
+
+    fn turn_denial_value(&self, player: &PlayerId, action_turns: i32, draw_turns: i32) -> i32 {
+        let sign = if self.ally(player) { -1 } else { 1 };
+        let hand = self.hand_size(player);
+        let action = if hand == 0 { 0 } else { 8 + 3 * hand };
+        let draw = if action_turns > 0 && hand >= 5 { 0 } else { 6 };
+        sign * (action_turns * action + draw_turns * draw)
+    }
+
+    fn ongoing_turn_denial(&self) -> i32 {
+        self.view
+            .turn_order
+            .iter()
+            .map(|player| {
+                self.turn_denial_value(
+                    player,
+                    self.denied_turns(player, "CannotAct"),
+                    self.denied_turns(player, "CannotDraw"),
+                )
+            })
+            .sum()
+    }
+
+    fn denied_turns(&self, player: &PlayerId, kind: &str) -> i32 {
+        let order = &self.view.turn_order;
+        let Some(current) = self
+            .view
+            .current_player
+            .as_ref()
+            .and_then(|id| order.iter().position(|seat| seat == id))
+        else {
+            return 0;
+        };
+        let Some(target) = order.iter().position(|seat| seat == player) else {
+            return 0;
+        };
+        let distance = (target + order.len() - current) % order.len();
+        let first = self.view.turn_number + distance as u64;
+        self.view
+            .statuses
+            .iter()
+            .filter(|status| {
+                status.kind == kind
+                    && matches!(&status.owner, StatusOwner::Player(owner) if owner == player)
+            })
+            .filter_map(|status| match status.duration {
+                StatusDuration::UntilTurnEndNumber { turn_number, .. } if turn_number >= first => {
+                    Some(1 + ((turn_number - first) / order.len() as u64).min(2) as i32)
+                }
+                StatusDuration::UntilTurnStart { .. } => None,
+                StatusDuration::UntilTurnEndNumber { .. } => None,
+                _ => Some(1),
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn disruption_value(&self, player: &PlayerId, turns: i32) -> i32 {
+        self.turn_denial_value(
+            player,
+            (turns - self.denied_turns(player, "CannotAct")).max(0),
+            (turns - self.denied_turns(player, "CannotDraw")).max(0),
+        )
+    }
+
+    fn damage_to_player(&self, player: &PlayerId, amount: i32) -> i32 {
+        if self.ally(player) {
+            -3 * amount.min(self.hp(self.team))
+                - WIN_VALUE * i32::from(amount >= self.hp(self.team))
+        } else {
+            self.damage(amount)
+        }
+    }
+
     pub(super) fn candidate(&self, candidate: &Candidate) -> i32 {
-        let value = match &candidate.command {
+        match &candidate.command {
             Command::ChooseInitialPouch { card, .. } => self.pouch_value(*card),
             Command::AnswerChoice { answer, .. } => self.answer_value(answer),
             Command::PerformFormation {
                 formation_id,
                 cards,
                 ..
+            }
+            | Command::PerformFormationWithTrustedRandomness {
+                formation_id,
+                cards,
+                ..
             } => {
                 self.consequences(candidate, cards, formation_id)
                     + self.summoning_star_value(formation_id)
-                    - self.card_cost(cards)
+                    - self.hand_payment(cards)
             }
             Command::ChangeProfession {
                 profession, cards, ..
@@ -98,31 +400,22 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     .map_or(0, |entry| ability_count(&entry.profession));
                 let gain = ability_count(profession) - prior;
                 if gain > 0 {
-                    16 + 9 * gain.min(3) - self.card_cost(cards)
+                    16 + 9 * gain.min(3) - self.hand_payment(cards)
                 } else {
-                    -self.card_cost(cards)
+                    -self.hand_payment(cards)
                 }
             }
             Command::ActivateProfessionAbility { cards, .. } => {
                 self.consequences(candidate, cards, "")
             }
-            Command::UseSpiritSkill { selected_card, .. } => {
+            Command::UseSpiritSkill { selected_card, .. }
+            | Command::UseSpiritSkillWithTrustedRandomness { selected_card, .. } => {
                 self.consequences(candidate, selected_card.as_slice(), "")
             }
-            Command::TriggerSecretStrategy { decision, .. } => {
-                self.strategy_value(decision) - CARD_VALUE
+            Command::TriggerSecretStrategy { .. } | Command::RetrievePreviousTurnDiscard { .. } => {
+                self.consequences(candidate, &[], "")
             }
-            Command::RetrievePreviousTurnDiscard { .. } => self.consequences(candidate, &[], ""),
-            _ => 0,
-        };
-
-        // 有收益的主動效果可先使用，之後通常仍能施展陣法。能立即結束對局的招式則優先。
-        if candidate.role == Some(MainPhaseCommandRole::ActiveEffect)
-            && (1..WIN_VALUE / 2).contains(&value)
-        {
-            ACTIVE_EFFECT_PRIORITY + value
-        } else {
-            value
+            Command::PassAction { .. } => 0,
         }
     }
 
@@ -140,32 +433,34 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     ImmediateEffect::Attack {
                         category, points, ..
                     } => {
-                        let points = match points {
-                            EffectAmount::Fixed { value } => *value as i32,
-                            EffectAmount::Formula { formula } => match formula {
-                                EffectFormula::LevelPlus { amount } => {
-                                    self.level_sum(cards) + *amount as i32
-                                }
-                                EffectFormula::LevelSumTimes { multiplier } => {
-                                    self.level_sum(cards) * *multiplier as i32
-                                }
-                                EffectFormula::TargetHandCountTimes { multiplier } => {
-                                    self.hand_size(self.previous) * *multiplier as i32
-                                }
-                                EffectFormula::ElementProductTimes {
-                                    element,
-                                    multiplier,
-                                } => {
-                                    cards
-                                        .iter()
-                                        .map(|&card| (self.card_def)(card))
-                                        .filter(|(printed, _)| printed == element)
-                                        .map(|(_, level)| level)
-                                        .product::<i32>()
-                                        * *multiplier as i32
-                                }
-                            },
-                        };
+                        let points =
+                            self.attack_points(formation, cards)
+                                .unwrap_or_else(|| match points {
+                                    EffectAmount::Fixed { value } => *value as i32,
+                                    EffectAmount::Formula { formula } => match formula {
+                                        EffectFormula::LevelPlus { amount } => {
+                                            self.level_sum(cards) + *amount as i32
+                                        }
+                                        EffectFormula::LevelSumTimes { multiplier } => {
+                                            self.level_sum(cards) * *multiplier as i32
+                                        }
+                                        EffectFormula::TargetHandCountTimes { multiplier } => {
+                                            self.hand_size(self.previous) * *multiplier as i32
+                                        }
+                                        EffectFormula::ElementProductTimes {
+                                            element,
+                                            multiplier,
+                                        } => {
+                                            cards
+                                                .iter()
+                                                .map(|&card| (self.card_def)(card))
+                                                .filter(|(printed, _)| printed == element)
+                                                .map(|(_, level)| level)
+                                                .product::<i32>()
+                                                * *multiplier as i32
+                                        }
+                                    },
+                                });
                         self.attack_value(points, *category, formation)
                     }
                     ImmediateEffect::ResolveFormationEffect { effect } => {
@@ -181,25 +476,41 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         .iter()
                         .find(|entry| &entry.player == self.previous)
                         .map_or(0, |entry| 5 + self.level(entry.card) * 2),
-                    ImmediateEffect::TriggerSecretStrategy { .. } => 0,
+                    ImmediateEffect::TriggerSecretStrategy { .. } => match &candidate.command {
+                        Command::TriggerSecretStrategy { decision, .. } => {
+                            self.strategy_value(decision)
+                        }
+                        _ => unreachable!("秘計效果須由含完整秘計選擇的命令承載"),
+                    },
                 },
                 RuleConsequence::Cost { cost, .. } => match cost {
-                    ActionCost::DiscardSelectedCards => -self.card_cost(cards),
+                    ActionCost::DiscardSelectedCards => -self.hand_payment(cards),
                     ActionCost::SpendSpiritPower { amount } => -(*amount as i32) * 2,
                     ActionCost::LoseHp { amount } if self.hp(self.team) <= *amount => -WIN_VALUE,
                     ActionCost::LoseHp { amount } => -3 * amount,
-                    ActionCost::OptionalDiscardByPrintedElement { .. }
-                    | ActionCost::ConsumePouch => 0,
+                    // 選用棄牌與它換到的迴響在延遲收益一起估值。
+                    ActionCost::OptionalDiscardByPrintedElement { .. } => 0,
+                    ActionCost::ConsumePouch => -CARD_VALUE,
                 },
-                RuleConsequence::DelayedEffect { certainty, .. } => match certainty {
-                    ConsequenceCertainty::Scheduled => 14,
-                    _ => 5,
+                RuleConsequence::DelayedEffect {
+                    certainty, effect, ..
+                } => match effect {
+                    DelayedEffect::SelectAndPerformMelodyMainEffect => 18,
+                    DelayedEffect::RepeatMelodyMainEffect
+                        if *certainty == ConsequenceCertainty::Conditional =>
+                    {
+                        self.optional_echo_value(candidate, cards, formation)
+                    }
+                    DelayedEffect::RepeatMelodyMainEffect => self.echo_value(formation),
                 },
-                RuleConsequence::TrustedRandomness {
-                    operation: crate::rules::TrustedRandomness::SelectHiddenHandCards { count },
-                    ..
-                } => CARD_VALUE * (*count as i32).min(self.hand_size(self.next)),
-                _ => 0,
+                RuleConsequence::RuleException { exception, .. } => match exception {
+                    RuleException::LimitedUse { .. } => -4,
+                    // 攻擊估值已按陣法是否穿透反制調整。
+                    RuleException::IgnoresOtherFormationEffects => 0,
+                },
+                // 這些資料說明怎樣完成主效果，選擇和抽樣本身不再重複發給收益。
+                RuleConsequence::FollowUpChoice { .. }
+                | RuleConsequence::TrustedRandomness { .. } => 0,
             })
             .sum()
     }
@@ -218,23 +529,21 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             | TotemBlackShell
             | TotemYellowScales => 28,
             DragonSearch | DrawCards => 2 * CARD_VALUE,
-            CoverCounter => {
-                if self
-                    .view
-                    .covered_passives
-                    .iter()
-                    .any(|passive| &passive.owner == self.player)
-                {
-                    8
-                } else {
-                    22
-                }
+            CoverCounter => self.cover_value(formation),
+            CopyPreviousTurnFormation => {
+                self.view
+                    .previous_turn_formation
+                    .as_ref()
+                    .map_or(0, |previous| match previous.formation_id.as_deref() {
+                        Some("empty-city") => 0,
+                        Some(_) | None => 25,
+                    })
             }
-            CopyPreviousTurnFormation | PerformResidualAndSelectedResonance => 25,
+            PerformResidualAndSelectedResonance => 25,
             RecoverHp => self.recovery(self.level_sum(cards)),
             ReturnTeamHp => self.recovery(20),
             ReduceShield => self.shield(self.previous).min(20),
-            InspectHand => 2 * self.hand_size(self.next),
+            InspectHand => self.inspection_formation_value(formation),
             CreateShield => (4 * self.level_sum(cards) - self.shield(self.player)).max(0),
             SwapTeamHp => 3 * (self.hp(self.opponent) - self.hp(self.team)),
             SummonSpirit => {
@@ -249,27 +558,34 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     32
                 }
             }
-            ClearEnvironment => {
-                if self.view.environment.is_some() {
-                    8
-                } else {
-                    0
-                }
-            }
+            ClearEnvironment => -self.environment_balance(self.view.environment),
             DamagePreviousTeamByLevelSumTimes { multiplier } => {
                 self.damage(self.level_sum(cards) * multiplier as i32)
             }
             HalvePreviousTeamHp => self.damage(self.hp(self.opponent) / 2),
             DamageNextTeamAndTakeHighestLevelHandCard { damage } => {
-                self.damage(damage as i32)
+                self.damage_to_player(self.next, damage as i32)
+                    + self.inspect_effect_value(self.next, usize::MAX)
                     + if self.hand_size(self.next) > 0 {
-                        CARD_VALUE * 2
+                        let own =
+                            (self.hand_size(self.player) as usize).saturating_sub(cards.len());
+                        let target = self.hand_size(self.next) as usize;
+                        let target_sign = if self.ally(self.next) { 1 } else { -1 };
+                        CARD_VALUE * if self.ally(self.next) { 0 } else { 2 }
+                            + self.hand_curve.delta(own, own + 1)
+                            + target_sign * self.hand_curve.delta(target, target - 1)
                     } else {
                         0
                     }
             }
             PerformAllFiveResonanceEffects => 54,
-            PreventOtherPlayersFromActingOrDrawing { duration_turns } => 28 * duration_turns as i32,
+            PreventOtherPlayersFromActingOrDrawing { duration_turns } => self
+                .view
+                .turn_order
+                .iter()
+                .filter(|player| *player != self.player)
+                .map(|player| self.disruption_value(player, duration_turns as i32))
+                .sum(),
             GainDivineCalculationProtection => 30,
             PoisonNextPlayer { duration_turns } => 12 * duration_turns as i32,
             DamageNextTeamAndPoisonNextPlayer {
@@ -333,6 +649,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     }
                 })
                 .sum(),
+            // 泥石轟流的八十點已在 attack_value 使用更新後的防護罩估算。
             AttackIncreasesTo80IfShieldReduced => 0,
             ChooseEnvironmentAndRequireMatchingCardOrRevealHand => 12,
             RevealTopEightDiscardLevelThreeOrHigherThenShuffle => 26,
@@ -387,7 +704,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             }
             SetOwnShield { amount } => ((amount as i32 - self.shield(self.player)).max(0) * 2) / 3,
             InspectRandomNextPlayerHandCards { count } => {
-                3 * (count as i32).min(self.hand_size(self.next))
+                self.inspect_effect_value(self.next, count)
             }
             DiscardNextPlayerDeckAndDamageByHighestLevel { count, multiplier } => {
                 3 * (count as i32 + 3 * multiplier as i32)
@@ -425,7 +742,12 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         27
                     }
                 }
-                _ => 0,
+                SecretStrategy::LureTheTigerAway
+                | SecretStrategy::SheepStealing
+                | SecretStrategy::DeceiveHeaven
+                | SecretStrategy::Retreat => {
+                    unreachable!("此秘計需要專屬輸入")
+                }
             },
             SecretStrategyDecision::TargetPlayer { target_player, .. } => {
                 if self.ally(target_player) {
@@ -455,17 +777,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             SecretStrategyDecision::Environment {
                 operation: SecretStrategyEnvironmentOperation::Clear,
                 ..
-            } => {
-                if self.view.environment.is_some() {
-                    9
-                } else {
-                    0
-                }
-            }
+            } => -self.environment_balance(self.view.environment),
             SecretStrategyDecision::Environment {
                 operation: SecretStrategyEnvironmentOperation::TransferByDiscard { card },
                 ..
-            } => self.environment_value((self.card_def)(*card).0) - self.card_cost(&[*card]),
+            } => self.environment_value((self.card_def)(*card).0) - self.hand_payment(&[*card]),
             SecretStrategyDecision::SheepStealing { .. } => self
                 .view
                 .player_discards
@@ -481,6 +797,92 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         * 5
                 }),
         }
+    }
+
+    fn inspection_formation_value(&self, formation: &str) -> i32 {
+        use crate::rules::dark::{DARK_CHAOS, DARK_RADIANCE};
+        if self.state.is_some_and(|state| {
+            crate::rules::hero::target_ignores_disruptive_spell(state, self.player, formation)
+                .unwrap_or(false)
+        }) {
+            return 0;
+        }
+        let next = self.next;
+        let loss = |target, count: i32, value| {
+            let sign = if self.ally(target) { -1 } else { 1 };
+            let before = self.hand_size(target);
+            let lost = count.min(before);
+            sign * (value * lost
+                - self
+                    .hand_curve
+                    .delta(before as usize, (before - lost) as usize))
+        };
+        match formation {
+            "radiance" => {
+                self.inspect_effect_value(next, usize::MAX) + self.disruption_value(next, 2)
+            }
+            "chaos" => {
+                self.inspect_effect_value(next, usize::MAX)
+                    + loss(next, 2, position::UNKNOWN_CARD_VALUE)
+            }
+            crate::rules::confluence::MIRROR_RESONANCE => {
+                self.inspect_effect_value(self.previous, usize::MAX)
+                    + loss(self.previous, 1, CARD_VALUE)
+            }
+            DARK_RADIANCE => self.damage_to_player(next, 15) + self.disruption_value(next, 2),
+            DARK_CHAOS => {
+                self.damage_to_player(next, 15) + loss(next, 2, position::UNKNOWN_CARD_VALUE)
+            }
+            _ => self.inspect_effect_value(next, usize::MAX),
+        }
+    }
+
+    fn echo_value(&self, formation: &str) -> i32 {
+        (self.melody_value(formation).clamp(0, 60) + 1) / 2
+    }
+
+    fn optional_echo_value(
+        &self,
+        candidate: &Candidate,
+        spent: &[CardInstanceId],
+        formation: &str,
+    ) -> i32 {
+        let Some(elements) =
+            candidate
+                .consequences
+                .iter()
+                .find_map(|consequence| match consequence {
+                    RuleConsequence::Cost {
+                        cost:
+                            ActionCost::OptionalDiscardByPrintedElement {
+                                allowed_printed_elements,
+                            },
+                        ..
+                    } => Some(allowed_printed_elements),
+                    _ => None,
+                })
+        else {
+            return 0;
+        };
+        self.view
+            .hands
+            .iter()
+            .find_map(|hand| match &hand.cards {
+                PublicCardRefs::Known(cards) if &hand.player == self.player => cards
+                    .iter()
+                    .copied()
+                    .filter(|card| {
+                        !spent.contains(card) && elements.contains(&(self.card_def)(*card).0)
+                    })
+                    .map(|card| {
+                        let size = cards.len().saturating_sub(spent.len());
+                        self.card_cost(&[card])
+                            - self.hand_curve.delta(size, size.saturating_sub(1))
+                    })
+                    .min(),
+                _ => None,
+            })
+            .map_or(0, |cost| (self.echo_value(formation) - cost).max(0))
     }
 
     fn answer_value(&self, answer: &ChoiceAnswer) -> i32 {
@@ -510,9 +912,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         }
                     })
                     .min(38)
-                        - self.card_cost(cards)
+                        - self.hand_payment(cards)
                 }
-                Some(Reason::TurnDrawDiscard | Reason::EarthRendingCard) => -self.level_sum(cards),
+                Some(Reason::TurnDrawDiscard) => cards
+                    .iter()
+                    .map(|&card| self.drawn_card_value(card).1)
+                    .sum(),
+                Some(Reason::EarthRendingCard) => -self.level_sum(cards),
                 _ => self.level_sum(cards),
             },
             ChoiceAnswer::Player { player } => {
@@ -579,7 +985,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             FALLING_WOOD => self.recovery(15),
             FLOWING_WATER => 17,
             RINGING_METAL => 16,
-            SPLIT_EARTH => 15 + self.hand_size(self.next),
+            SPLIT_EARTH => {
+                self.inspect_effect_value(self.next, usize::MAX)
+                    + (3 * self.hand_size(self.next)).min(15)
+            }
             PURE_FIRE => 16,
             PLANT_EARTH => 16,
             _ => 0,
@@ -598,16 +1007,30 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         let Some(star) = crate::rules::star::summoning_formation_star(formation) else {
             return 0;
         };
-        if self
-            .view
-            .team_stars
-            .iter()
-            .any(|entry| &entry.team == self.team && entry.star == star)
-        {
-            0
-        } else {
-            15 + 5 * self.star_count(self.team)
+        if self.view.team_stars.iter().any(|entry| entry.star == star) {
+            return 0;
         }
+        let new_star = if self.star_count(self.team) == 0 {
+            22
+        } else {
+            0
+        };
+        let history = self
+            .view
+            .star_histories
+            .iter()
+            .find(|history| &history.player == self.player);
+        let progress = history
+            .filter(|history| !history.stars.contains(&star))
+            .map_or(0, |history| {
+                let count = history.stars.len();
+                if count == 4 {
+                    WIN_VALUE
+                } else {
+                    Self::star_progress(count + 1) - Self::star_progress(count)
+                }
+            });
+        new_star + progress
     }
 
     fn star_count(&self, team: &TeamId) -> i32 {
@@ -619,23 +1042,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn environment_value(&self, element: Element) -> i32 {
-        if self.view.environment == Some(element) {
-            return 0;
-        }
-        self.view
-            .hands
-            .iter()
-            .find(|hand| &hand.player == self.player)
-            .and_then(|hand| match &hand.cards {
-                PublicCardRefs::Known(cards) => Some(cards),
-                _ => None,
-            })
-            .map_or(0, |cards| {
-                4 * cards
-                    .iter()
-                    .filter(|&&card| (self.card_def)(card).0 == element)
-                    .count() as i32
-            })
+        self.environment_balance(Some(element)) - self.environment_balance(self.view.environment)
     }
 
     fn pouch_value(&self, card: CardInstanceId) -> i32 {
@@ -671,13 +1078,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn attack_value(&self, points: i32, category: ActionAttackCategory, formation: &str) -> i32 {
-        if self.view.statuses.iter().any(|status| {
-            matches!(&status.owner, StatusOwner::Player(player) if player == self.player)
-                && matches!(
-                    status.kind.as_str(),
-                    "SpiritStoneShield" | crate::rules::pouch::WATCH_FIRE_STATUS
-                )
-        }) {
+        let protected = self.status_on(self.player, GOLDEN_CICADA_STATUS);
+        if self.status_on(self.player, "SpiritStoneShield")
+            || (!protected && self.status_on(self.player, WATCH_FIRE_STATUS))
+        {
             return 0;
         }
         let mut shield = self.shield(self.previous);
@@ -708,7 +1112,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 })
             };
             let ignores_totem = crate::rules::sacred_beast_element(formation).is_some();
-            let breakdown = crate::rules::base::attack_resolution::elemental_attack_point_breakdown(
+            let breakdown = elemental_attack_point_breakdown(
                 element,
                 points,
                 previous_element,
@@ -731,19 +1135,46 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             };
             return 4 * shield_damage.min(shield);
         }
+        // 暗置咒符的身分不可用來估分。若有可能遭反制，折減未受保護的攻擊收益。
+        if !protected
+            && crate::rules::sacred_beast_element(formation).is_none()
+            && self.view.covered_passives.iter().any(|passive| {
+                &passive.owner == self.previous
+                    && passive.formation_id.as_deref() != Some("empty-city")
+            })
+        {
+            return 2 * points.min(self.hp(self.opponent));
+        }
         self.damage(points)
     }
 
-    fn attack_element(&self, formation: &str) -> Option<Element> {
+    fn attack_points(&self, formation: &str, cards: &[CardInstanceId]) -> Option<i32> {
+        let plan = self.attack_plan(formation)?;
+        // 規則公式只查自己的選牌和牌面詮釋，以及攻擊目標的公開手牌張數。
+        compute_attack_points(
+            self.state?,
+            self.player,
+            &plan.point_formula,
+            cards,
+            self.previous,
+        )
+        .ok()
+    }
+
+    fn attack_plan(&self, formation: &str) -> Option<&AttackPlanDef> {
         let registry = self.formations.get_or_init(|| {
             crate::rules::official_formation_registry(&self.view.enabled_rule_modules)
         });
         match &registry.effect_for(registry.formation(formation)?)?.plan {
-            EffectPlan::Attack(plan) => match plan.category {
-                AttackCategory::Elemental(element) => Some(element),
-                AttackCategory::Physical | AttackCategory::Special => None,
-            },
+            EffectPlan::Attack(plan) => Some(plan),
             EffectPlan::ActiveSpell(_) | EffectPlan::PassiveSpell(_) => None,
+        }
+    }
+
+    fn attack_element(&self, formation: &str) -> Option<Element> {
+        match self.attack_plan(formation)?.category {
+            AttackCategory::Elemental(element) => Some(element),
+            AttackCategory::Physical | AttackCategory::Special => None,
         }
     }
 
@@ -796,5 +1227,129 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     fn card_cost(&self, cards: &[CardInstanceId]) -> i32 {
         self.level_sum(cards) + 3 * cards.len() as i32
+    }
+
+    fn hand_payment(&self, cards: &[CardInstanceId]) -> i32 {
+        let before = self.hand_size(self.player) as usize;
+        self.card_cost(cards)
+            - self
+                .hand_curve
+                .delta(before, before.saturating_sub(cards.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{CardMoveDelta, CardZone, GameEvent, GameSetup};
+    use crate::public_view::{Viewer, state_for};
+
+    #[test]
+    fn inspection_values_only_new_cards_the_seat_can_still_use() {
+        let player = PlayerId::new("p1");
+        let target = PlayerId::new("p2");
+        let mut state =
+            GameState::from_setup(&GameSetup::two_player(player.clone(), target.clone(), 100));
+        let cards = (1..=5).map(CardInstanceId::new).collect::<Vec<_>>();
+        *state.hand_mut(&target).unwrap() = cards.clone();
+        let decision = Decision {
+            player: player.clone(),
+            view: state_for(&state, Viewer::Player(player.clone())),
+            candidates: Vec::new(),
+        };
+        let value = |knowledge: &HandKnowledge, count| {
+            Scoring::new(&decision, |_| (Element::Fire, 3))
+                .with_knowledge(knowledge)
+                .hand_inspection_value(&target, count)
+        };
+        let mut knowledge = HandKnowledge::default();
+        assert_eq!(value(&knowledge, 5), 10);
+        assert_eq!(value(&knowledge, 2), 4);
+        knowledge.observe(
+            &player,
+            &[GameEvent::HandInspected {
+                viewer: target.clone(),
+                target: target.clone(),
+                cards: cards.clone(),
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 10);
+        knowledge.observe(
+            &player,
+            &[GameEvent::HandInspected {
+                viewer: player.clone(),
+                target: target.clone(),
+                cards: cards[..2].to_vec(),
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 6);
+        assert_eq!(value(&knowledge, 2), 2);
+        knowledge.observe(
+            &player,
+            &[GameEvent::HandInspected {
+                viewer: player.clone(),
+                target: target.clone(),
+                cards: cards.clone(),
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 0);
+
+        knowledge.observe(
+            &player,
+            &[GameEvent::CardsDealt {
+                player: target.clone(),
+                cards: vec![CardInstanceId::new(6)],
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 0);
+        knowledge.observe(
+            &player,
+            &[GameEvent::CardsMoved {
+                card_moves: vec![CardMoveDelta {
+                    card: cards[4],
+                    from: CardZone::Hand(target.clone()),
+                    to: CardZone::Discard,
+                }],
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 2);
+        knowledge.observe(
+            &player,
+            &[GameEvent::CardsMoved {
+                card_moves: vec![CardMoveDelta {
+                    card: cards[0],
+                    from: CardZone::Hand(target.clone()),
+                    to: CardZone::DeckTop,
+                }],
+            }],
+        );
+        assert_eq!(value(&knowledge, 5), 10);
+    }
+
+    #[test]
+    fn empty_city_is_a_bluff_and_only_has_value_when_the_next_opponent_can_act() {
+        let player = PlayerId::new("p1");
+        let target = PlayerId::new("p2");
+        let mut state =
+            GameState::from_setup(&GameSetup::two_player(player.clone(), target.clone(), 100));
+        *state.hand_mut(&target).unwrap() = (1..=5).map(CardInstanceId::new).collect();
+        let value = |state: &GameState, id| {
+            let decision = Decision {
+                player: player.clone(),
+                view: state_for(state, Viewer::Player(player.clone())),
+                candidates: Vec::new(),
+            };
+            Scoring::new(&decision, |_| (Element::Fire, 3)).formation_value(
+                FormationEffect::CoverCounter,
+                &[],
+                id,
+            )
+        };
+        assert_eq!(value(&state, "empty-city"), 8);
+        assert_eq!(value(&state, "defense"), 22);
+        state.hp[0].hp = 20;
+        assert_eq!(value(&state, "empty-city"), 10);
+        state.hand_mut(&target).unwrap().clear();
+        assert_eq!(value(&state, "empty-city"), 0);
     }
 }

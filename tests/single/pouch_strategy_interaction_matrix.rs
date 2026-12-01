@@ -3939,6 +3939,143 @@ fn ready_direct_pouch_state(
     (state, player, opponent, source_card)
 }
 
+#[test]
+fn computer_opens_golden_cicada_only_when_it_unlocks_a_winning_attack() {
+    use fewfc::domain::{GameOutcome, StatusDuration, StatusEffect, StatusOwner};
+
+    let (mut state, player, opponent, source_card) = ready_direct_pouch_state(Element::Metal, 2);
+    move_owned_deck_card_to_hand(&mut state, &player, Element::Fire);
+    move_owned_deck_card_to_hand(&mut state, &opponent, Element::Metal);
+    state.hp[1].hp = 1;
+    let choose = fewfc::application::computer_player::choose_command;
+    assert!(matches!(
+        choose(&state, &player).unwrap(),
+        Command::PerformFormation { .. }
+    ));
+
+    state.statuses.push(StatusEffect {
+        id: "watch-fire".into(),
+        owner: StatusOwner::Player(player.clone()),
+        kind: "PouchWatchFire".into(),
+        value: None,
+        duration: StatusDuration::UntilTurnEnd {
+            player: player.clone(),
+        },
+    });
+    let command = choose(&state, &player).unwrap();
+    assert_eq!(
+        command,
+        Command::TriggerSecretStrategy {
+            player: player.clone(),
+            decision: SecretStrategyDecision::NoInput {
+                source_card,
+                strategy: SecretStrategy::GoldenCicada,
+            },
+        }
+    );
+
+    // 同一棵搜尋樹的結果不可受雙方暗牌的身分或牌序影響。
+    let mut altered = state.clone();
+    let hidden = altered.hand(&opponent).unwrap()[0];
+    let replacement = card_in_state_deck(&altered, &opponent, Element::Wood, 5);
+    let deck = altered.deck_for_mut(&opponent).unwrap();
+    *deck.iter_mut().find(|card| **card == replacement).unwrap() = hidden;
+    deck.reverse();
+    altered.hand_mut(&opponent).unwrap()[0] = replacement;
+    altered.deck_for_mut(&player).unwrap().reverse();
+    assert_eq!(choose(&altered, &player).unwrap(), command);
+
+    let winner = state.hp[0].team.clone();
+    for event in handle_command(&state, command).unwrap() {
+        apply_event(&mut state, &event);
+    }
+    let attack = choose(&state, &player).unwrap();
+    for event in handle_command(&state, attack).unwrap() {
+        apply_event(&mut state, &event);
+    }
+    assert!(matches!(
+        state.status,
+        GameStatus::Finished { conclusion } if conclusion.outcome == GameOutcome::Winner(winner)
+    ));
+}
+
+#[test]
+fn computer_plans_a_winning_attack_that_needs_both_pouch_and_spirit() {
+    use fewfc::domain::{GameOutcome, PlayerSpirit, StatusDuration, StatusEffect, StatusOwner};
+
+    let (mut state, player, _, _) = ready_direct_pouch_state(Element::Metal, 2);
+    let fire = move_owned_deck_card_to_hand(&mut state, &player, Element::Fire);
+    assert_eq!(state.card_def(fire).unwrap().level.value(), 1);
+    state.hp[1].hp = 7;
+    state.spirits.push(PlayerSpirit {
+        player: player.clone(),
+        spirit: SpiritKind::Fire,
+        power: 1,
+    });
+    state.statuses.push(StatusEffect {
+        id: "watch-fire".into(),
+        owner: StatusOwner::Player(player.clone()),
+        kind: "PouchWatchFire".into(),
+        value: None,
+        duration: StatusDuration::UntilTurnEnd {
+            player: player.clone(),
+        },
+    });
+    let winner = state.hp[0].team.clone();
+    let mut golden_cicada = false;
+    let mut glimmer = false;
+    for _ in 0..2 {
+        let command = fewfc::application::computer_player::choose_command(&state, &player).unwrap();
+        match command {
+            Command::TriggerSecretStrategy {
+                decision:
+                    SecretStrategyDecision::NoInput {
+                        strategy: SecretStrategy::GoldenCicada,
+                        ..
+                    },
+                ..
+            } => golden_cicada = true,
+            Command::UseSpiritSkill {
+                skill: SpiritSkill::Glimmer,
+                ..
+            } => glimmer = true,
+            ref other => panic!("expected a preparation for the final attack, got {other:?}"),
+        }
+        for event in handle_command(&state, command).unwrap() {
+            apply_event(&mut state, &event);
+        }
+    }
+    assert!(golden_cicada && glimmer);
+    let attack = fewfc::application::computer_player::choose_command(&state, &player).unwrap();
+    for event in handle_command(&state, attack).unwrap() {
+        apply_event(&mut state, &event);
+    }
+    assert!(matches!(
+        state.status,
+        GameStatus::Finished { conclusion } if conclusion.outcome == GameOutcome::Winner(winner)
+    ));
+}
+
+#[test]
+fn computer_keeps_muddy_waters_when_an_extra_draw_is_its_only_benefit() {
+    let (mut state, player, _, source_card) = ready_direct_pouch_state(Element::Water, 2);
+    move_owned_deck_card_to_hand(&mut state, &player, Element::Fire);
+    super::solo_duel::assert_complete_command(
+        &state,
+        Command::TriggerSecretStrategy {
+            player: player.clone(),
+            decision: SecretStrategyDecision::NoInput {
+                source_card,
+                strategy: SecretStrategy::MuddyWaters,
+            },
+        },
+    );
+    assert!(matches!(
+        fewfc::application::computer_player::choose_command(&state, &player).unwrap(),
+        Command::PerformFormation { .. } | Command::ChangeProfession { .. }
+    ));
+}
+
 fn move_owned_deck_card_to_hand(
     state: &mut GameState,
     player: &PlayerId,
