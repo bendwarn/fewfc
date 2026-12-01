@@ -3,7 +3,7 @@ import type { PlayableAction, PublicCard, SecretStrategyOption } from '~/types/f
 import { createExampleGameState, exampleCards } from './components'
 
 export type RoomPageScenario = 'actions' | 'discard' | 'initial-pouch' | 'chain' | 'card-choice' | 'pouch-ability'
-  | 'timed-waiting' | 'timed-preparation' | 'timed-playing'
+  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing'
 
 const formation: PlayableAction = {
   type: 'performFormation', commandRole: 'action', id: 'confluence:imprisoning-array', name: '禁錮法陣', category: 'Spell',
@@ -48,6 +48,9 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     state.pendingChoice = { visibility: 'visible', choiceId: 2, player: 'alice', reason: { type: 'turnDrawDiscard' }, choice: {
       type: 'card', cards: exampleCards, minimum: 1, maximum: 1, canDecline: false,
     } }
+  }
+  if (scenario === 'waiting-choice') {
+    state.pendingChoice = { visibility: 'hidden', player: 'bob', reason: { type: 'turnDrawDiscard' } }
   }
   const playableActions: PlayableAction[] = []
   if (scenario === 'pouch-ability') {

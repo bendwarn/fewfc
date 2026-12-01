@@ -51,9 +51,7 @@ async function completeIndependentInitialPouchSelection(host: Page, guest: Page,
   await hostChoice.click()
   await command
   await expect(host.getByRole('dialog', { name: '選擇初始錦囊' })).toHaveCount(0)
-  await expect(
-    host.locator('.choice-waiting-overlay'),
-  ).toContainText('等待')
+  await expect(host.getByRole('status').filter({ hasText: '等待選擇錦囊' })).toBeVisible()
   await expect(guestChoice).toBeVisible()
 
   // 新的擁有者回應會保留選取的卡牌，而另一位玩家只會收到公開完成進度與牌背。

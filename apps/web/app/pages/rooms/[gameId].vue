@@ -26,6 +26,32 @@
       :clock="game.operationClock.value"
       :player-label="playerLabel"
     />
+    <template v-if="!roomWaiting">
+      <div v-if="state.status === 'Preparing' && !game.interaction.value.canChooseInitialPouch" class="room-waiting-status" role="status">
+        <strong>等待選擇錦囊</strong>
+        <span v-if="state.initialPouchSelection">
+          等待 {{ state.initialPouchSelection.remainingPlayers.map(playerLabel).join('、') }} 完成選擇。
+          已完成：{{ state.turnOrder.filter(player => !state.initialPouchSelection!.remainingPlayers.includes(player)).map(playerLabel).join('、') || '尚無' }}
+        </span>
+        <span v-else>所有玩家已完成選擇，伺服器正在洗牌與發牌。</span>
+      </div>
+      <div
+        v-if="state.pendingChoice && !pouchChoiceKind
+          && (state.pendingChoice.visibility === 'hidden' || viewer !== state.pendingChoice.player)"
+        class="room-waiting-status"
+        role="status"
+      >
+        <strong>等待 {{ playerLabel(state.pendingChoice.player) }}</strong>
+        <span>{{ pendingChoiceLabel(state.pendingChoice) }}</span>
+      </div>
+      <div v-if="state.pendingRandomness" class="room-waiting-status" role="status">
+        <strong>伺服器正在洗牌</strong>
+        <span>
+          正在安全地{{ state.pendingRandomness.operation === 'discardShuffle' ? '洗棄牌並放回牌組' : '洗牌組' }}
+          {{ state.pendingRandomness.cardCount }} 張牌。
+        </span>
+      </div>
+    </template>
     <div class="battle-layout battle-scene" :style="battleLayoutStyle">
         <div class="battlefield-nav" aria-label="戰局導覽">
           <NuxtLink
@@ -414,26 +440,6 @@
             </div>
           </RoomChoiceDialog>
 
-          <div
-            v-else-if="state.status === 'Preparing'"
-            class="choice-waiting-overlay"
-            role="status"
-            aria-live="polite"
-          >
-            <div>
-              <h2>等待選擇錦囊</h2>
-              <template v-if="state.initialPouchSelection">
-                <p>
-                  等待 {{ state.initialPouchSelection.remainingPlayers.map(playerLabel).join('、') }} 完成選擇。
-                </p>
-                <p>
-                  已完成：{{ state.turnOrder.filter(player => !state.initialPouchSelection!.remainingPlayers.includes(player)).map(playerLabel).join('、') || '尚無' }}
-                </p>
-              </template>
-              <p v-else>所有玩家已完成選擇，伺服器正在洗牌與發牌。</p>
-            </div>
-          </div>
-
           <RoomChoiceDialog
             v-if="secretStrategyDraft"
             :clock="game.operationClock.value"
@@ -535,6 +541,7 @@
 
           <RoomChoiceDialog
             v-if="pouchChoiceKind && !detailsOpen"
+            :key="state.pendingChoice?.visibility === 'visible' ? state.pendingChoice.choiceId : pouchChoiceKind"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             :aria-label="pouchChoiceKind === 'chain' ? '連環：選擇錦囊' : '牽羊：交換牌'"
@@ -622,6 +629,7 @@
               && !pouchChoiceKind
               && viewer === state.pendingChoice.player
               && !detailsOpen"
+            :key="state.pendingChoice.choiceId"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             :aria-label="pendingChoiceLabel(state.pendingChoice)"
@@ -755,34 +763,6 @@
               </button>
             </div>
           </RoomChoiceDialog>
-
-          <div
-            v-if="state.pendingChoice && !pouchChoiceKind
-              && (state.pendingChoice.visibility === 'hidden' || viewer !== state.pendingChoice.player)"
-            class="choice-waiting-overlay"
-            role="status"
-            aria-live="polite"
-          >
-            <div>
-              <h2>等待 {{ playerLabel(state.pendingChoice.player) }}</h2>
-              <p>{{ pendingChoiceLabel(state.pendingChoice) }}</p>
-            </div>
-          </div>
-
-          <div
-            v-if="state.pendingRandomness"
-            class="choice-overlay"
-            role="status"
-            aria-live="polite"
-          >
-            <div>
-              <h2>伺服器正在洗牌</h2>
-              <p>
-                正在安全地{{ state.pendingRandomness.operation === 'discardShuffle' ? '洗棄牌並放回牌組' : '洗牌組' }}
-                {{ state.pendingRandomness.cardCount }} 張牌。
-              </p>
-            </div>
-          </div>
 
           <div v-if="showSetupReveal" class="setup-reveal" role="status" aria-live="polite" @click.self="expediteSetupReveal">
             <div>
@@ -2404,12 +2384,8 @@ function formationChoiceLabel(formationId: string): string {
 .action-prompt { @apply text-[var(--app-text-muted)]; }
 .action-detail { @apply pointer-events-none sticky bottom-0 z-8 text-left; }
 .action-detail strong { @apply mr-2 text-gold-light; }
-.choice-overlay,
-.choice-waiting-overlay { @apply absolute inset-0 z-12 grid place-items-center bg-[var(--app-choice-overlay)] text-center; }
-.choice-overlay > div,
-.choice-waiting-overlay > div { @apply max-h-[calc(100%-32px)] min-w-90 overflow-y-auto border border-[var(--app-accent)] p-[30px]; border-radius: 16px; background: var(--app-surface-raised); box-shadow: var(--app-shadow-lg); }
-.choice-overlay h2,
-.choice-waiting-overlay h2 { @apply mt-2.5 mb-5 font-serif; }
+.room-waiting-status { @apply flex flex-none flex-wrap items-baseline justify-center gap-x-3 border-b border-[var(--app-border)] bg-[var(--app-surface-raised)] px-3 py-1.5 text-center text-xs text-[var(--app-text-muted)]; overflow-wrap: anywhere; }
+.room-waiting-status strong { color: var(--app-text); }
 .virtual-formation-card-dialog { @apply max-w-[min(560px,calc(100vw-32px))]; }
 .virtual-formation-card-matrix { @apply mx-auto border-collapse text-xs; }
 .virtual-formation-card-matrix th { @apply border border-[var(--app-border-strong)] bg-[var(--app-surface-raised)] px-2 py-1.5 font-normal text-muted; }
@@ -2482,9 +2458,15 @@ function formationChoiceLabel(formationId: string): string {
 .anchored-surface.spirit-level-options.splendor-level-options { border-color: rgba(232,140,93,.62); background: radial-gradient(ellipse at 12% 0%, rgba(232,140,93,.2), transparent 70%), linear-gradient(140deg, rgba(239,255,246,.15), transparent 64%), color-mix(in srgb, #142820 84%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.22), 0 0 18px rgba(232,140,93,.12), 0 10px 24px rgba(0,0,0,.38); }
 .anchored-surface.spirit-level-options.splendor-level-options button:hover, .anchored-surface.spirit-level-options.splendor-level-options button:focus-visible { border-color: #f3a16f; background: rgba(232,140,93,.18); color: #ffd0aa; outline-color: #f3a16f; }
 .anchored-surface.spirit-level-options.splendor-level-options button:hover { transform: translateY(-1px); }
-.modal-shell.choice-overlay { @apply fixed inset-0 z-[70] grid place-items-center text-center; background: transparent; }
+.modal-shell.choice-overlay { @apply fixed inset-0 z-[70] grid place-items-center p-4 text-center; background: transparent; }
 .modal-shell.choice-overlay > .modal-shell-backdrop { background: var(--app-choice-overlay); backdrop-filter: blur(5px); }
-.modal-shell.choice-overlay > .modal-shell-panel.choice-overlay-panel { @apply relative z-1 max-h-[calc(100dvh-32px)] min-w-0 w-[min(560px,calc(100vw-32px))] max-w-[calc(100vw-32px)] overflow-y-auto p-[30px] text-[var(--app-text)]; border: 1px solid rgba(245,253,247,.28); border-radius: 20px; background: radial-gradient(ellipse at 90% 100%, rgba(114,172,137,.12), transparent 58%), linear-gradient(140deg, rgba(239,255,246,.19), rgba(122,174,143,.035) 45%, transparent 76%), color-mix(in srgb, var(--app-surface-raised) 78%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.28), var(--app-shadow-lg); -webkit-backdrop-filter: blur(24px) saturate(1.32); backdrop-filter: blur(24px) saturate(1.32); }
+.modal-shell.choice-overlay > .choice-overlay-panel { @apply relative z-1 max-h-[calc(100dvh-32px)] w-full max-w-[560px] text-[var(--app-text)]; border: 1px solid rgba(245,253,247,.28); border-radius: 20px; background: radial-gradient(ellipse at 90% 100%, rgba(114,172,137,.12), transparent 58%), linear-gradient(140deg, rgba(239,255,246,.19), rgba(122,174,143,.035) 45%, transparent 76%), color-mix(in srgb, var(--app-surface-raised) 78%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.28), var(--app-shadow-lg); -webkit-backdrop-filter: blur(24px) saturate(1.32); backdrop-filter: blur(24px) saturate(1.32); }
+.modal-shell.choice-overlay .modal-shell-toolbar { @apply px-3 pt-3; }
+.modal-shell.choice-overlay .modal-shell-content { padding: 4px clamp(12px, 4vw, 30px) 24px; }
+.modal-shell.choice-overlay.modal-shell--minimized { place-items: end; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.modal-shell.choice-overlay.modal-shell--minimized > .choice-overlay-panel { @apply w-auto border-0 p-1 shadow-none backdrop-filter-none; background: transparent; }
+.modal-shell.choice-overlay.modal-shell--minimized .modal-shell-toolbar { @apply p-0; }
+.modal-shell.choice-overlay.modal-shell--minimized .modal-shell-size-toggle { box-shadow: var(--app-shadow-md); }
 .modal-shell.choice-overlay > .modal-shell-panel.choice-overlay-panel h2 { @apply mt-2.5 mb-5 font-serif; }
 .modal-shell.choice-overlay .choice-selection-summary { @apply mx-auto mb-1 flex max-w-[390px] items-center justify-between gap-3 text-xs text-gold-light; }
 .modal-shell.choice-overlay .choice-selection-summary button { @apply border px-2 py-1 text-[10px] text-[var(--app-text)]; border-color: rgba(245,253,247,.25); border-radius: 8px; background: rgba(237,255,244,.08); }

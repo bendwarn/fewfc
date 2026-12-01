@@ -73,6 +73,48 @@ test('card choice overlay retains its light backdrop and immediate-selection pre
   await expect(overlay.getByRole('button', { name: '火 3', exact: true })).toBeEnabled()
 })
 
+for (const width of [1280, 377]) {
+  test(`choice can be minimized to see the battlefield and restored at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 734 })
+    await openRoom(page, 'chain')
+    const dialog = page.getByRole('dialog', { name: '連環：選擇錦囊' })
+    const card = dialog.getByLabel('連環錦囊牌組矩陣').getByRole('button', { name: /：金 2 級/ })
+    await card.click()
+    await dialog.getByRole('button', { name: '縮小查看戰場' }).click()
+
+    const restore = dialog.getByRole('button', { name: '展開選擇' })
+    await expect(restore).toHaveAttribute('aria-expanded', 'false')
+    await expect(restore).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(restore).toBeFocused()
+    await expect(card).toBeHidden()
+    await expect(page.locator('.choice-overlay .modal-shell-backdrop')).toBeHidden()
+    const dock = (await dialog.boundingBox())!
+    expect(dock.width).toBeLessThan(150)
+    expect(dock.y).toBeGreaterThan(734 * 0.8)
+    expect(dock.x + dock.width).toBeLessThanOrEqual(width)
+
+    if (width < 600) await restore.click()
+    else await page.keyboard.press('Escape')
+    await expect(dialog.getByRole('button', { name: '縮小查看戰場' })).toHaveAttribute('aria-expanded', 'true')
+    await expect(card).toBeFocused()
+    await expect(card).toHaveAttribute('aria-pressed', 'true')
+    await expect(dialog.getByRole('button', { name: '確認', exact: true })).toBeEnabled()
+  })
+}
+
+test('waiting for another player keeps the battlefield accessible on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 377, height: 734 })
+  await openRoom(page, 'waiting-choice')
+  const status = page.getByRole('status').filter({ hasText: '等待 小華' })
+  await expect(status).toBeVisible()
+  const notice = (await status.boundingBox())!
+  const battlefield = (await page.locator('.battlefield').boundingBox())!
+  expect(notice.y + notice.height).toBeLessThanOrEqual(battlefield.y)
+  await page.getByRole('button', { name: '查看小華的詳細資訊' }).click()
+  await expect(page.getByRole('dialog', { name: /小華/ })).toBeVisible()
+})
+
 test('initial pouch matrix provides full-cell selection targets', async ({ page }) => {
   await openRoom(page, 'initial-pouch')
   const dialog = page.getByRole('dialog', { name: '選擇初始錦囊' })

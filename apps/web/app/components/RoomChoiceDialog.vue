@@ -1,5 +1,5 @@
 <template>
-  <ModalShell :open="true" root-class="choice-overlay" panel-class="choice-overlay-panel">
+  <ModalShell :open="true" root-class="choice-overlay" panel-class="choice-overlay-panel" minimizable>
     <RoomOperationClock v-if="clock" :clock="clock" :player-label="playerLabel" />
     <slot />
   </ModalShell>
