@@ -37,20 +37,20 @@
 
     <div class="team-hp-strip" role="group" aria-label="隊伍生命值">
       <div
-        v-for="(entry, index) in teamHpEntries"
+        v-for="entry in teamHpEntries"
         :key="entry.team"
         class="team-hp-card battle-glass"
-        :class="`team-hp-${index % 2}`"
+        :class="`team-hp-${entry.index % 2}`"
       >
         <span class="team-hp-orb" aria-hidden="true" />
         <strong class="team-hp-value">
-          <span class="sr-only">{{ teamAriaLabel(entry.team, index) }} </span>
+          <span class="sr-only">{{ teamAriaLabel(entry.team, entry.index) }} </span>
           {{ entry.hp }}<small> / {{ entry.initialHp }}</small>
         </strong>
         <div
           class="team-hp-meter"
           role="meter"
-          :aria-label="teamAriaLabel(entry.team, index)"
+          :aria-label="teamAriaLabel(entry.team, entry.index)"
           :aria-valuemin="0"
           :aria-valuemax="entry.initialHp"
           :aria-valuenow="entry.hp"
@@ -461,16 +461,22 @@ const expandedSeatColumns = computed(() => {
   if (topSeats.length !== 3) return ''
   return topSeats.map(seat => seat.player === props.state.currentPlayer ? '1.65fr' : '1fr').join(' ')
 })
-const teamHpEntries = computed(() => props.state.hp.map((entry, index) => {
-  const initialHp = props.state.initialHp.find(candidate => candidate.team === entry.team)?.hp ?? 0
-  return {
-    team: entry.team,
-    hp: entry.hp,
-    initialHp,
-    ratio: initialHp > 0 ? Math.max(0, Math.min(100, (entry.hp / initialHp) * 100)) : 0,
-    index,
-  }
-}))
+const perspectiveTeam = computed(() => props.anchorPlayer ? teamForPlayer(props.anchorPlayer) : '')
+const teamHpEntries = computed(() => {
+  const entries = props.state.hp.map((entry, index) => {
+    const initialHp = props.state.initialHp.find(candidate => candidate.team === entry.team)?.hp ?? 0
+    return {
+      team: entry.team,
+      hp: entry.hp,
+      initialHp,
+      ratio: initialHp > 0 ? Math.max(0, Math.min(100, (entry.hp / initialHp) * 100)) : 0,
+      index,
+    }
+  })
+  if (!perspectiveTeam.value) return entries
+  const ownEntry = entries.find(entry => entry.team === perspectiveTeam.value)
+  return ownEntry ? [...entries.filter(entry => entry !== ownEntry), ownEntry] : entries
+})
 const battlefieldStyle = computed(() => {
   const environment = props.state.environment
   const background = environment ? environment.toLowerCase() : 'void'
@@ -798,13 +804,13 @@ function teamForPlayer(player: PlayerId): TeamId { return props.state.players.fi
 function teamHp(team: TeamId) { return props.state.hp.find(entry => entry.team === team)?.hp ?? 0 }
 function teamLabel(player: PlayerId) {
   const team = teamForPlayer(player)
-  const anchorTeam = props.anchorPlayer ? teamForPlayer(props.anchorPlayer) : ''
+  const anchorTeam = perspectiveTeam.value
   if (anchorTeam) return team === anchorTeam ? '我方' : '對方'
   const index = props.state.hp.findIndex(entry => entry.team === team)
   return index >= 0 ? `隊伍 ${index + 1}` : '隊伍'
 }
 function teamAriaLabel(team: TeamId, index: number) {
-  const anchorTeam = props.anchorPlayer ? teamForPlayer(props.anchorPlayer) : ''
+  const anchorTeam = perspectiveTeam.value
   const relation = anchorTeam
     ? team === anchorTeam ? '我方' : '對方'
     : `第 ${index + 1} 隊`

@@ -4,6 +4,30 @@ const fourPlayerStory = '/iframe.html?id=%E5%B0%8D%E5%B1%80-%E6%88%B0%E5%A0%B4%E
 const twoPlayerStory = '/iframe.html?id=%E5%B0%8D%E5%B1%80-%E6%88%B0%E5%A0%B4%E6%A3%8B%E7%9B%A4--two-player-live&viewMode=story'
 const visualStory = (name: string) => `/iframe.html?id=${encodeURIComponent('對局-完整戰場畫面')}--${name}&viewMode=story`
 
+for (const { story, width, left, right } of [
+  { story: 'two-player-always-expanded', width: 1366, left: ['對方隊伍 HP', 200], right: ['我方隊伍 HP', 167] },
+  { story: 'four-player-live', width: 390, left: ['對方隊伍 HP', 132], right: ['我方隊伍 HP', 150] },
+  { story: 'terminal-replay', width: 1366, left: ['對方隊伍 HP', 64], right: ['我方隊伍 HP', 0] },
+  { story: 'four-player-observer', width: 390, left: ['第 1 隊隊伍 HP', 150], right: ['第 2 隊隊伍 HP', 132] },
+] as const) {
+  test(`team HP follows the ${story} perspective at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(visualStory(story))
+
+    const meters = page.getByRole('group', { name: '隊伍生命值' }).getByRole('meter')
+    const leftMeter = meters.nth(0)
+    const rightMeter = meters.nth(1)
+    await expect(leftMeter).toHaveAccessibleName(left[0])
+    await expect(rightMeter).toHaveAccessibleName(right[0])
+    await expect(leftMeter).toHaveAttribute('aria-valuenow', String(left[1]))
+    await expect(rightMeter).toHaveAttribute('aria-valuenow', String(right[1]))
+
+    const leftBox = (await leftMeter.boundingBox())!
+    const rightBox = (await rightMeter.boundingBox())!
+    expect(leftBox.x + leftBox.width).toBeLessThanOrEqual(rightBox.x)
+  })
+}
+
 for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768 }, { width: 390, height: 844 }]) {
   test(`composed battlefield keeps selected cards and actions reachable at ${viewport.width}`, async ({ page }) => {
     await page.setViewportSize(viewport)
@@ -214,6 +238,8 @@ test('two-player seats stay expanded across turns and the current player capsule
   await expect(page.locator('.player-seat.is-expanded')).toHaveCount(2)
   await expect(page.locator('.seat-top .seat-hand-backs img')).toHaveCount(4)
   await expect(capsule).toHaveCSS('animation-name', 'none')
+  const meters = page.getByRole('group', { name: '隊伍生命值' }).getByRole('meter')
+  await expect(meters.first()).toHaveAccessibleName('對方隊伍 HP')
 })
 
 test('desktop header reveals on proximity or keyboard focus without moving the battlefield', async ({ page }) => {
