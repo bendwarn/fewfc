@@ -166,8 +166,8 @@ test('Chain stages Sheep Stealing as a typed exchange choice', async ({ browser 
       fixtureAction: { player: string; formationId: string; cards: number[] }
     }>(host, { name: 'pouch-chain-sheep' })
     const actor = host
-    await reloadFastGameRoute(actor, roomId)
     expect(fixture.metadata.gameInstanceId).toBeTruthy()
+    // 測試局面會經由既有連線同步，等指定手牌出現後再操作。
     const battlefield = actor.getByRole('region', { name: '五行戰鬥牌對戰桌' })
     for (const card of fixture.fixtureAction.cards) {
       const cardButton = battlefield.locator(`[data-card-id="${card}"]`)
@@ -181,8 +181,7 @@ test('Chain stages Sheep Stealing as a typed exchange choice', async ({ browser 
     await chainAction.click()
     await chainCommand
 
-    await reloadFastGameRoute(actor, roomId)
-    await expectHiddenChoice()
+    await Promise.all([reloadFastGameRoute(actor, roomId), expectHiddenChoice()])
     const chainDialog = actor.getByRole('dialog', { name: '連環：選擇錦囊' })
     await expect(chainDialog).toBeVisible()
     const state = await requestJson<{
@@ -246,8 +245,7 @@ test('Chain stages Sheep Stealing as a typed exchange choice', async ({ browser 
       },
     })
 
-    await reloadFastGameRoute(actor, roomId)
-    await expectHiddenChoice()
+    await Promise.all([reloadFastGameRoute(actor, roomId), expectHiddenChoice()])
     const sheepDialog = actor.getByRole('dialog', { name: '牽羊：交換牌' })
     await expect(sheepDialog).toBeVisible()
     await chooseTwoMatrixCards(actor, '牽羊牌組矩陣')
