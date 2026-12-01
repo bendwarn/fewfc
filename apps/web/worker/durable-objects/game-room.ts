@@ -7,6 +7,7 @@ import { competitionGameReadyError } from '../../server/utils/competition-game-r
 import { buildCompetitionMatchClockReadRequest, readCompetitionMatchClock, serverCompetitionMatchClockTime } from '../../server/utils/competition-match-clock'
 import { callPersonalDeckResolution } from '../rules-engine'
 import { maintenanceEnabled } from '../maintenance'
+import { COMPUTER_PLAYER_NAME_POOL, computerPlayerLabel } from '../../shared/computer-player-names'
 import {
   emptyPublicState,
   gameRoomPlayerLabels,
@@ -2350,6 +2351,12 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     })))
     const occupied = new Set(metadata.members.map(({ player }) => player))
     const computerPlayers = fillWithComputers ? metadata.players.filter(player => !occupied.has(player)) : []
+    const humanNames = new Set(metadata.members.map(({ displayName }) => displayName))
+    const computerPlayerNames = computerPlayers.length ? Object.fromEntries(
+      this.shuffle(COMPUTER_PLAYER_NAME_POOL.filter(name => !humanNames.has(name) && !humanNames.has(computerPlayerLabel(name))))
+        .slice(0, computerPlayers.length)
+        .map((name, index) => [computerPlayers[index]!, name]),
+    ) : undefined
     const setup = this.randomSetup(metadata, lockedDecks, computerPlayers)
     const firstPlayer = setup.turnOrder[0] ?? metadata.players[0] ?? 'player-1'
     const deckSeed = crypto.randomUUID()
@@ -2388,7 +2395,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (clock) snapshot.operationClock = clock
     const updatedMetadata: GameRoomMetadata = {
       ...metadata,
-      ...(computerPlayers.length ? { computerPlayers } : {}),
+      ...(computerPlayers.length ? { computerPlayers, computerPlayerNames } : {}),
       gameInstanceId,
       status: 'Active',
       updatedAt: now,
@@ -2455,7 +2462,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     }
     await this.ctx.storage.put('lastCompletedReplayDraft', draft)
 
-    const { computerPlayers: _computerPlayers, ...waitingMetadata } = metadata
+    const { computerPlayers: _computerPlayers, computerPlayerNames: _computerPlayerNames, ...waitingMetadata } = metadata
     const updatedMetadata = await this.storeRoomEvent({
       ...waitingMetadata,
       gameInstanceId: undefined,

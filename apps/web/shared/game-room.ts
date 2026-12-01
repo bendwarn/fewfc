@@ -10,6 +10,7 @@ import type {
   PassActionReason,
   SecretStrategyDecision,
 } from '../app/types/fewfc'
+import { computerPlayerLabel } from './computer-player-names'
 import type { DevelopmentScenario } from './development-scenarios'
 import type { RoomOperationClock, RoomTimeLimit, StoredRoomOperationClock } from './game-timing'
 import { isRoomTimeLimit } from './game-timing'
@@ -80,6 +81,8 @@ export interface GameRoomMetadata {
   members: GameRoomMember[]
   /** 本局開局時由電腦補上的席位。 */
   computerPlayers?: PlayerId[]
+  /** 以席位為鍵，記錄本局開局時抽到的名稱。 */
+  computerPlayerNames?: Partial<Record<PlayerId, string>>
   /** 依加入順序排列；連線者可在等待房的空席位補為玩家。 */
   observers: GameRoomObserver[]
   status: GameRoomStatus
@@ -90,9 +93,10 @@ export interface GameRoomMetadata {
 export function gameRoomPlayerLabels(metadata: GameRoomMetadata) {
   return [
     ...metadata.members.map(({ player, displayName }) => ({ player, displayName })),
-    ...(metadata.computerPlayers ?? []).map((player, index) => ({
-      player, displayName: `電腦 ${index + 1}`,
-    })),
+    ...(metadata.computerPlayers ?? []).map((player, index) => {
+      const name = metadata.computerPlayerNames?.[player]
+      return { player, displayName: name ? computerPlayerLabel(name) : `電腦 ${index + 1}` }
+    }),
   ]
 }
 
@@ -155,6 +159,9 @@ export function normalizeGameRoomMetadata(
     enabledRuleModules: stored.enabledRuleModules ?? [],
     players: stored.players,
     ...(stored.computerPlayers?.length ? { computerPlayers: stored.computerPlayers } : {}),
+    ...(stored.computerPlayers?.length && stored.computerPlayerNames
+      ? { computerPlayerNames: stored.computerPlayerNames }
+      : {}),
     members: stored.members.map((member, index) => {
       const owner = index === resolvedOwnerIndex
 

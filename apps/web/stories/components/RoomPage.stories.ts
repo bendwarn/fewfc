@@ -35,6 +35,7 @@ export const PouchAbility = room('pouch-ability')
 export const TimedWaiting = room('timed-waiting')
 export const TimedPreparation = room('timed-preparation')
 export const TimedPlaying = room('timed-playing')
+export const NamedComputer = room('named-computer')
 
 export const ActionQueryStates: Story = {
   ...room('actions'),

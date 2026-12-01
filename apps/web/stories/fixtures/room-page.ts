@@ -1,9 +1,9 @@
 import type { GameRoomResponse } from '../../shared/game-room'
 import type { PlayableAction, PublicCard, SecretStrategyOption } from '~/types/fewfc'
-import { createExampleGameState, exampleCards } from './components'
+import { createExampleGameState, createFourPlayerGameState, exampleCards } from './components'
 
 export type RoomPageScenario = 'actions' | 'discard' | 'initial-pouch' | 'chain' | 'card-choice' | 'pouch-ability'
-  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing'
+  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer'
 
 const formation: PlayableAction = {
   type: 'performFormation', commandRole: 'action', id: 'confluence:imprisoning-array', name: '禁錮法陣', category: 'Spell',
@@ -14,7 +14,8 @@ const formation: PlayableAction = {
 }
 
 export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
-  const state = createExampleGameState()
+  const hasNamedComputers = scenario === 'named-computer'
+  const state = hasNamedComputers ? createFourPlayerGameState() : createExampleGameState()
   state.status = 'InProgress'
   state.currentPlayer = 'alice'
   state.phase = 'Action'
@@ -24,7 +25,9 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     state.discard = exampleCards.slice(0, 2)
     state.lastCompletedTurnDiscards = [{ player: 'bob', card: exampleCards[0]!, turnNumber: 1 }]
   }
-  state.hands = [{ player: 'alice', cards: { kind: 'known', cards: exampleCards } }, { player: 'bob', cards: { kind: 'hidden', count: 3 } }]
+  if (!hasNamedComputers) {
+    state.hands = [{ player: 'alice', cards: { kind: 'known', cards: exampleCards } }, { player: 'bob', cards: { kind: 'hidden', count: 3 } }]
+  }
   const deckCards: PublicCard[] = [
     { id: 21, label: '金 2', element: 'Metal', level: 2, secretStrategies: [] },
     { id: 24, label: '木 3', element: 'Wood', level: 3, secretStrategies: [] },
@@ -69,6 +72,13 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
       members: ['alice', 'bob'].map((player, index) => ({ player, userId: index === 0 ? 'player-story' : 'player-bob', displayName: index === 0 ? '小明' : '小華', owner: index === 0, ready: true, connected: true })),
     },
     battleRecord: { preparation: { entries: [] }, turns: [{ turnNumber: 1, title: '第 1 回合・小明', entries: [{ id: 'start', title: '回合開始', summary: '選擇本回合的行動。' }] }] },
+  }
+  if (hasNamedComputers) {
+    response.metadata.capacity = 4
+    response.metadata.players = state.turnOrder
+    response.metadata.members = response.metadata.members.filter(member => member.owner)
+    response.metadata.computerPlayers = ['bob', 'carol', 'dave']
+    response.metadata.computerPlayerNames = { bob: '葉知弦', carol: '聞溪', dave: '梁星渡' }
   }
   if (scenario === 'timed-waiting' || scenario === 'timed-preparation' || scenario === 'timed-playing') {
     response.metadata.operationTimeLimitSeconds = 60

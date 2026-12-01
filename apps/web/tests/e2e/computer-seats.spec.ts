@@ -1,4 +1,5 @@
 import { expect, test, type APIResponse, type BrowserContext } from '@playwright/test'
+import { COMPUTER_PLAYER_NAME_POOL } from '../../shared/computer-player-names'
 import type { GameRoomResponse, OnlineGameAction, PlayableActionsResponse } from '../../shared/game-room'
 import { gotoAppRoute, reloadAppRoute, setupFastWaitingRoom, signInAnonymously } from './fixtures'
 import { waitForGameCommand } from './realtime-helpers'
@@ -14,6 +15,14 @@ async function read<T>(request: Promise<APIResponse>): Promise<T> {
 const state = (context: BrowserContext, gameId: string) => read<GameRoomResponse>(
   context.request.get(`/api/games/${gameId}`),
 )
+
+function computerSeatLabels({ computerPlayers = [], computerPlayerNames = {} }: GameRoomResponse['metadata']) {
+  expect(Object.keys(computerPlayerNames).sort()).toEqual([...computerPlayers].sort())
+  const names = computerPlayers.map(player => computerPlayerNames[player])
+  expect(names.every(name => COMPUTER_PLAYER_NAME_POOL.some(candidate => candidate === name))).toBe(true)
+  expect(new Set(names).size).toBe(computerPlayers.length)
+  return names.map(name => `${name}（電腦）`)
+}
 
 function command<T = GameRoomResponse>(
   context: BrowserContext, room: GameRoomResponse, action: OnlineGameAction,
@@ -37,16 +46,22 @@ test('限時 1v1 的電腦席會完成準備與回合，重載仍保留同一席
     await expect(start).toBeDisabled()
     await page.getByRole('checkbox', { name: /由電腦補位/ }).check()
     await start.click()
-    await expect(page.locator('.player-seat').getByText('電腦 1', { exact: true })).toBeVisible()
     await expect.poll(async () => (await state(context, gameId)).state.pouches.length).toBe(1)
     const preparing = await state(context, gameId)
+    const labels = computerSeatLabels(preparing.metadata)
+    expect(labels).toHaveLength(1)
+    const computerSeat = page.locator('.player-seat').getByText(labels[0]!, { exact: true })
+    await expect(computerSeat).toBeVisible()
     expect(preparing.metadata.members).toHaveLength(1)
     expect(preparing.state.pouches).toEqual([{ owner: preparing.metadata.computerPlayers![0], card: null }])
     const human = preparing.metadata.members[0]!.player
     expect(preparing.operationClock?.players).toEqual([human])
 
     await reloadAppRoute(page)
-    expect((await state(context, gameId)).operationClock?.deadlineMs).toBe(preparing.operationClock?.deadlineMs)
+    const reloaded = await state(context, gameId)
+    expect(reloaded.operationClock?.deadlineMs).toBe(preparing.operationClock?.deadlineMs)
+    expect(reloaded.metadata.computerPlayerNames).toEqual(preparing.metadata.computerPlayerNames)
+    await expect(computerSeat).toBeVisible()
     const selection = page.getByRole('dialog', { name: '選擇初始錦囊' })
     await expect(selection).toBeVisible()
     const accepted = waitForGameCommand(page, action => action.type === 'chooseInitialPouch')
@@ -96,13 +111,12 @@ test('房主可以用三個電腦單人開 2v2', async ({ browser }) => {
   try {
     await page.getByRole('checkbox', { name: /由電腦補位/ }).check()
     await page.getByRole('button', { name: '開始遊戲 →' }).click()
-    for (const label of ['電腦 1', '電腦 2', '電腦 3']) {
-      await expect(page.locator('.player-seat').getByText(label, { exact: true })).toBeVisible()
-    }
-
     await expect.poll(async () => (await state(context, gameId)).state.pouches.length).toBe(3)
     const room = await state(context, gameId)
     expect(room.metadata.computerPlayers).toHaveLength(3)
+    for (const label of computerSeatLabels(room.metadata)) {
+      await expect(page.locator('.player-seat').getByText(label, { exact: true })).toBeVisible()
+    }
     const human = room.metadata.members[0]!.player
     expect(room.state.initialPouchSelection?.remainingPlayers).toEqual([human])
     const humanTeam = room.state.players.find(player => player.id === human)?.team
@@ -114,6 +128,12 @@ test('房主可以用三個電腦單人開 2v2', async ({ browser }) => {
     await page.getByRole('dialog', { name: '選擇初始錦囊' })
       .getByRole('button', { name: /作為初始錦囊/ }).first().click()
     expect((await accepted).ok).toBe(true)
+    await expect.poll(async () => (await state(context, gameId)).state.status).toBe('InProgress')
+    // 若房主排在後面，先逐一等候前面的電腦回合完成。
+    const humanTurn = room.state.turnOrder.indexOf(human) + 1
+    for (let turn = 2; turn <= humanTurn; turn += 1) {
+      await expect.poll(async () => (await state(context, gameId)).state.turnNumber).toBeGreaterThanOrEqual(turn)
+    }
     await expect.poll(async () => {
       const { state: game } = await state(context, gameId)
       return game.status === 'InProgress' && game.currentPlayer === human && game.phase === 'ActiveEffects'
@@ -150,9 +170,12 @@ test('2v2 以兩個電腦補實際缺額，真人準備與隊伍仍依房間流�
     expect(room.state.pouches.every(pouch => pouch.card === null && room.metadata.computerPlayers!.includes(pouch.owner))).toBe(true)
     const teamSizes = Object.values(Object.groupBy(room.state.players, player => player.team)).map(team => team!.length)
     expect(teamSizes).toEqual([2, 2])
+    const labels = computerSeatLabels(room.metadata)
+    expect((await state(guest, gameId)).metadata.computerPlayerNames).toEqual(room.metadata.computerPlayerNames)
     for (const currentPage of [page, guestPage]) {
-      await expect(currentPage.locator('.player-seat').getByText('電腦 1', { exact: true })).toBeVisible()
-      await expect(currentPage.locator('.player-seat').getByText('電腦 2', { exact: true })).toBeVisible()
+      for (const label of labels) {
+        await expect(currentPage.locator('.player-seat').getByText(label, { exact: true })).toBeVisible()
+      }
       const accepted = waitForGameCommand(currentPage, action => action.type === 'chooseInitialPouch')
       await currentPage.getByRole('dialog', { name: '選擇初始錦囊' })
         .getByRole('button', { name: /作為初始錦囊/ }).first().click()

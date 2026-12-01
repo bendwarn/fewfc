@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  gameRoomPlayerLabels,
   isOnlineGameAction,
   invitationCredentialMatches,
   normalizeGameRoomMetadata,
   projectGameRoomCompetitionContext,
   systemBattleRecord,
 } from './game-room'
-import type { OnlineGameAction, TrustedRandomnessRequest } from './game-room'
+import type { GameRoomMetadata, OnlineGameAction, TrustedRandomnessRequest } from './game-room'
 import { isDevelopmentScenario } from './development-scenarios'
 
 test('development fixtures expose only the closed named scenario catalog', () => {
@@ -160,6 +161,22 @@ test('competition context projects only its three camelCase public fields withou
 })
 
 describe('normalizeGameRoomMetadata', () => {
+  test('keeps a saved computer name and labels earlier unnamed seats', () => {
+    const stored: GameRoomMetadata = {
+      schemaVersion: 5, gameId: 'named-room', name: '切磋', access: 'public', capacity: 2,
+      ruleset: 'fewfc-base', ruleVersion: '5.17', enabledRuleModules: [],
+      players: ['alice', 'bob'], computerPlayers: ['bob'], observers: [], status: 'Active',
+      members: [{ userId: 'alice-user', player: 'alice', displayName: 'Alice', ready: false, owner: true, connected: true }],
+      createdAt: '2026-06-28T00:00:00.000Z', updatedAt: '2026-06-28T00:00:00.000Z',
+    }
+    const named = normalizeGameRoomMetadata({ ...stored, computerPlayerNames: { bob: '葉知弦' } })
+
+    expect(gameRoomPlayerLabels(named)).toEqual([
+      { player: 'alice', displayName: 'Alice' }, { player: 'bob', displayName: '葉知弦（電腦）' },
+    ])
+    expect(gameRoomPlayerLabels(normalizeGameRoomMetadata(stored))[1]?.displayName).toBe('電腦 1')
+  })
+
   test('restores the first member as owner when persisted owner flags are false', () => {
     const metadata = normalizeGameRoomMetadata({
       schemaVersion: 2,
