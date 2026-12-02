@@ -61,7 +61,6 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: bun run test:storybook
       - run: bun run test:storybook:layout
-      - run: bun run build:storybook
       - run: bun run test:e2e
       - run: bun run test:unit
       - run: bun run typecheck
