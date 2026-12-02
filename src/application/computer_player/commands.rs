@@ -19,7 +19,7 @@ fn check<T>(result: Result<T, impl Debug>) -> Check<T> {
     result.map_err(|error| format!("{error:?}"))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub command: Command,
     pub(super) consequences: Vec<RuleConsequence>,
@@ -51,6 +51,37 @@ impl Candidate {
         }
     }
 
+    pub fn with_random_hand(&self, random_cards: Vec<CardInstanceId>) -> Option<Command> {
+        self.random_hand_count?;
+        Some(match self.command.clone() {
+            Command::PerformFormation {
+                player,
+                formation_id,
+                cards,
+                declared_targets,
+            } => Command::PerformFormationWithTrustedRandomness {
+                player,
+                formation_id,
+                cards,
+                declared_targets,
+                random_cards,
+            },
+            Command::UseSpiritSkill {
+                player,
+                skill,
+                selected_card,
+                declared_level,
+            } => Command::UseSpiritSkillWithTrustedRandomness {
+                player,
+                skill,
+                selected_card,
+                declared_level,
+                random_cards,
+            },
+            _ => return None,
+        })
+    }
+
     pub fn needs_random_hand(&self) -> bool {
         self.random_hand_count.is_some()
     }
@@ -71,6 +102,30 @@ pub(super) fn decision_for_policy(
     state: &GameState,
     player: &PlayerId,
     exhaustive: bool,
+) -> Check<Decision> {
+    decide(state, player, exhaustive, false)
+}
+
+pub(super) fn decision_for_rollout(state: &GameState, player: &PlayerId) -> Check<Decision> {
+    let reduced = decide(state, player, false, true);
+    if state.pending_choice.is_none()
+        && !reduced.as_ref().is_ok_and(|decision| {
+            decision
+                .candidates
+                .iter()
+                .any(|candidate| candidate.role == Some(MainPhaseCommandRole::Action))
+        })
+    {
+        return decide(state, player, false, false);
+    }
+    reduced
+}
+
+fn decide(
+    state: &GameState,
+    player: &PlayerId,
+    exhaustive: bool,
+    rollout: bool,
 ) -> Check<Decision> {
     let mut view = state_for(state, Viewer::Player(player.clone()));
     let candidates = if let Some(waiting) = &mut view.pending_choice {
@@ -155,8 +210,13 @@ pub(super) fn decision_for_policy(
             .ok_or("決策玩家看不到自己的手牌")?;
         cards.sort_unstable();
         let mut candidates = Vec::new();
-        for selection in card_selections(&cards, 0, cards.len(), false) {
-            for offer in check(OfficialRules::new().playable_actions(state, player, &selection))? {
+        let mut selections = card_selections(&cards, 0, cards.len(), false);
+        if rollout {
+            prioritize_rollout_selections(state, &mut selections);
+        }
+        for offers in check(OfficialRules::new().playable_action_sets(state, player, &selections))?
+        {
+            for offer in offers {
                 for candidate in complete_offer(offer, player) {
                     if !candidates
                         .iter()
@@ -177,6 +237,50 @@ pub(super) fn decision_for_policy(
         view,
         candidates,
     })
+}
+
+fn prioritize_rollout_selections(state: &GameState, selections: &mut Vec<Vec<CardInstanceId>>) {
+    // 每種張數都保留代表組合，先考慮有同五行、同級或相生潛力的選牌。
+    let worth = |cards: &[CardInstanceId]| {
+        let defs = cards
+            .iter()
+            .filter_map(|&card| state.card_def(card))
+            .collect::<Vec<_>>();
+        let mut score = 0;
+        for (index, left) in defs.iter().enumerate() {
+            score += left.level.value();
+            for right in &defs[index + 1..] {
+                score += 6 * u32::from(left.element == right.element)
+                    + 3 * u32::from(left.level == right.level);
+                use crate::domain::Element::*;
+                score += u32::from(matches!(
+                    (left.element, right.element),
+                    (Wood, Fire)
+                        | (Fire, Earth)
+                        | (Earth, Metal)
+                        | (Metal, Water)
+                        | (Water, Wood)
+                        | (Fire, Wood)
+                        | (Earth, Fire)
+                        | (Metal, Earth)
+                        | (Water, Metal)
+                        | (Wood, Water)
+                ));
+            }
+        }
+        score
+    };
+    selections.sort_by_cached_key(|cards| (cards.len(), std::cmp::Reverse(worth(cards))));
+    let mut previous = None;
+    let mut count = 0;
+    selections.retain(|cards| {
+        if previous != Some(cards.len()) {
+            previous = Some(cards.len());
+            count = 0;
+        }
+        count += 1;
+        cards.len() <= 1 || count <= 1 + usize::from(cards.len() == 2)
+    });
 }
 
 fn complete_offer(offer: PlayableAction, player: &PlayerId) -> Vec<Candidate> {

@@ -15,6 +15,23 @@ mod trusted_command;
 
 use monitor::Update;
 
+#[derive(Clone, Copy)]
+struct Experiment {
+    curve: HandCountCurve,
+    seats: usize,
+    lookahead: bool,
+}
+
+impl Experiment {
+    fn label(self) -> String {
+        if self.lookahead {
+            format!("lookahead={}v{}", self.seats / 2, self.seats / 2)
+        } else {
+            format!("curve={:?}", self.curve)
+        }
+    }
+}
+
 type Check<T> = Result<T, String>;
 
 fn main() -> ExitCode {
@@ -40,16 +57,47 @@ fn run() -> Check<()> {
         .map(|module| module.id)
         .filter(|module| RuleVersion::V5_17.allows_module(module))
         .collect::<Vec<_>>();
-    let curves = [
-        HandCountCurve::DiminishingReturns,
-        HandCountCurve::IncreasingReturns,
-    ];
+    let experiments = match env::var("FEWFC_DUEL_EXPERIMENT").as_deref() {
+        Ok("hand-curve") => [
+            HandCountCurve::DiminishingReturns,
+            HandCountCurve::IncreasingReturns,
+        ]
+        .into_iter()
+        .map(|curve| Experiment {
+            curve,
+            seats: 2,
+            lookahead: false,
+        })
+        .collect::<Vec<_>>(),
+        Ok("1v1") => vec![Experiment {
+            curve: HandCountCurve::Linear,
+            seats: 2,
+            lookahead: true,
+        }],
+        Ok("2v2") => vec![Experiment {
+            curve: HandCountCurve::Linear,
+            seats: 4,
+            lookahead: true,
+        }],
+        Ok("lookahead") | Err(env::VarError::NotPresent) => [2, 4]
+            .into_iter()
+            .map(|seats| Experiment {
+                curve: HandCountCurve::Linear,
+                seats,
+                lookahead: true,
+            })
+            .collect(),
+        _ => return Err("FEWFC_DUEL_EXPERIMENT 須為 lookahead、1v1、2v2 或 hand-curve".into()),
+    };
+    let lanes = experiments.len();
     let (sender, receiver) = mpsc::channel();
-    for (lane, curve) in curves.into_iter().enumerate() {
+    for (lane, experiment) in experiments.into_iter().enumerate() {
         let sender = sender.clone();
         let modules = modules.clone();
         std::thread::spawn(move || {
-            if let Err(error) = run_curve(&sender, lane, curve, &modules, master_seed, pairs) {
+            if let Err(error) =
+                run_experiment(&sender, lane, experiment, &modules, master_seed, pairs)
+            {
                 let _ = sender.send(Update::Failed { lane, error });
             }
         });
@@ -58,7 +106,7 @@ fn run() -> Check<()> {
     monitor::observe(
         &receiver,
         &mut io::stdout().lock(),
-        curves.len(),
+        lanes,
         Duration::from_secs(5),
         Duration::from_secs(stall_seconds),
     )
@@ -72,10 +120,10 @@ fn number(name: &str, default: u64) -> Check<u64> {
     }
 }
 
-fn run_curve(
+fn run_experiment(
     sender: &Sender<Update>,
     lane: usize,
-    curve: HandCountCurve,
+    experiment: Experiment,
     modules: &[RuleModuleId],
     master_seed: u64,
     pairs: u64,
@@ -87,16 +135,17 @@ fn run_curve(
     };
     let started = Instant::now();
     let mut seeds = StdRng::seed_from_u64(master_seed);
+    let label = experiment.label();
     let (mut wins, mut losses, mut draws) = (0, 0, 0);
     for pair in 1..=pairs {
         let seed = seeds.random();
         for tuned_first in [true, false] {
-            let game = format!("curve={curve:?} pair={pair} seed={seed} tuned_first={tuned_first}");
+            let game = format!("{label} pair={pair} seed={seed} tuned_first={tuned_first}");
             send(Update::Started {
                 lane,
                 game: game.clone(),
             })?;
-            let result = duel::run(seed, tuned_first, curve, modules, |progress| {
+            let result = duel::run(seed, tuned_first, experiment, modules, |progress| {
                 send(Update::Progress { lane, progress })
             })?;
             send(Update::Finished {
@@ -114,7 +163,7 @@ fn run_curve(
         }
     }
     send(Update::Summary(format!(
-        "summary version=5.17 modules={} curve={curve:?} master_seed={master_seed} pairs={pairs} wins={wins} losses={losses} draws={draws} elapsed={:?}",
+        "summary version=5.17 modules={} {label} master_seed={master_seed} pairs={pairs} wins={wins} losses={losses} draws={draws} elapsed={:?}",
         modules.len(),
         started.elapsed(),
     )))

@@ -4,7 +4,7 @@ use crate::domain::{
 };
 use crate::rules::{
     EffectPlan, FormationCandidate, FormationDef, FormationRegistry, SubmittedCardFacts,
-    base_formation_matcher, base_formation_registry, official_formation_registry, star,
+    base_formation_matcher, base_formation_registry, star,
 };
 use std::collections::HashSet;
 
@@ -18,7 +18,7 @@ pub(super) struct FormationSelection<'a> {
     facts: Vec<SubmittedCardFacts>,
     virtual_card: Option<VirtualFormationCard>,
     formation_requirement: Option<FormationRequirement>,
-    registry: FormationRegistry,
+    registry: &'a FormationRegistry,
     team_star: Option<crate::domain::StarKind>,
     available_stars: Vec<crate::domain::StarKind>,
     prepared: Option<crate::domain::PreparedProfessionAbility>,
@@ -43,6 +43,7 @@ impl<'a> FormationSelection<'a> {
         state: &'a GameState,
         player: &PlayerId,
         selected_cards: Vec<CardInstanceId>,
+        registry: &'a FormationRegistry,
     ) -> GameResult<Self> {
         let hand = state
             .hand(player)
@@ -130,7 +131,7 @@ impl<'a> FormationSelection<'a> {
             facts,
             virtual_card,
             formation_requirement: requirement,
-            registry: official_formation_registry(&state.enabled_rule_modules),
+            registry,
             team_star,
             available_stars,
             prepared: state

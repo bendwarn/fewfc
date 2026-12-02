@@ -294,7 +294,23 @@ impl OfficialRules {
         selected_cards: &[CardInstanceId],
     ) -> GameResult<Vec<PlayableAction>> {
         self.validate_state(state)?;
-        BaseRuleset::new().playable_actions(state, player, selected_cards)
+        let registry = official_formation_registry(&state.enabled_rule_modules);
+        BaseRuleset::new().playable_actions(state, player, selected_cards, &registry)
+    }
+
+    pub(crate) fn playable_action_sets(
+        &self,
+        state: &GameState,
+        player: &PlayerId,
+        selections: &[Vec<CardInstanceId>],
+    ) -> GameResult<Vec<Vec<PlayableAction>>> {
+        self.validate_state(state)?;
+        let registry = official_formation_registry(&state.enabled_rule_modules);
+        let rules = BaseRuleset::new();
+        selections
+            .iter()
+            .map(|cards| rules.playable_actions(state, player, cards, &registry))
+            .collect()
     }
 
     /// 只有連環待選擇的回答者可以查詢該次搜尋所提供的秘計。

@@ -63,6 +63,11 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 self.side(&hand.player)
                     * (self.card_cost(&known)
                         + UNKNOWN_CARD_VALUE * unknown
+                        + if self.tactical {
+                            self.hand_options(&hand.player, &known)
+                        } else {
+                            0
+                        }
                         + self.hand_curve.adjustment(known.len() + unknown as usize))
             })
             .sum::<i32>();
@@ -113,7 +118,11 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 .sum::<i32>()
     }
 
-    fn known_cards(&self, player: &PlayerId, refs: &PublicCardRefs) -> (Vec<CardInstanceId>, i32) {
+    pub(super) fn known_cards(
+        &self,
+        player: &PlayerId,
+        refs: &PublicCardRefs,
+    ) -> (Vec<CardInstanceId>, i32) {
         let (mut visible, count) = match refs {
             PublicCardRefs::Known(cards) => return (cards.clone(), 0),
             PublicCardRefs::Hidden { count } => (Vec::new(), *count),
@@ -126,6 +135,47 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         }
         let unknown = count.saturating_sub(visible.len()) as i32;
         (visible, unknown)
+    }
+
+    pub(super) fn hand_options(&self, player: &PlayerId, cards: &[CardInstanceId]) -> i32 {
+        let mut elements = [0_usize; 5];
+        let mut ranks = [0; 5];
+        for &card in cards {
+            let (element, level) = (self.card_def)(card);
+            let index = match element {
+                Element::Wood => 0,
+                Element::Fire => 1,
+                Element::Earth => 2,
+                Element::Metal => 3,
+                Element::Water => 4,
+            };
+            elements[index] += 1;
+            ranks[(level - 1).clamp(0, 4) as usize] += 1;
+        }
+        // 同五行、相生與同級的組合都能擴大陣形選擇；保命用途則取決於生命與護罩。
+        let suited = elements
+            .iter()
+            .map(|group| group.saturating_sub(1) as i32 * 2)
+            .max()
+            .unwrap_or(0);
+        let sequence = (0..5)
+            .filter(|&index| (0..3).all(|offset| elements[(index + offset) % 5] != 0))
+            .count()
+            .min(2) as i32
+            * 3;
+        let matching = ranks.into_iter().max().unwrap_or(0);
+        let life = self
+            .view
+            .players
+            .iter()
+            .find(|seat| &seat.id == player)
+            .map_or(0, |seat| self.hp(&seat.team));
+        let defense = if self.shield(player) == 0 && life <= 30 {
+            i32::from(elements[4] >= 2) * 3 + i32::from(elements[2] >= 2) * 3
+        } else {
+            0
+        };
+        suited + sequence + (matching - 1_i32).max(0) * 2 + defense
     }
 
     fn draw_supply(&self) -> i32 {

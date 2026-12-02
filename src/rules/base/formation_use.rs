@@ -6,7 +6,7 @@ use crate::domain::{
 };
 use crate::rules::{
     EffectPlan, PointFormula, base_formation_registry, formation_resolved_on_previous_turn,
-    sacred_beast_element,
+    official_formation_registry, sacred_beast_element,
 };
 
 use super::attack_resolution::{self, AttackRequest, AttackResolutionMode};
@@ -333,7 +333,8 @@ impl BaseFormationPlanner {
         state: &GameState,
         request: FormationUseRequest,
     ) -> GameResult<FormationUsePlan> {
-        let selected = FormationSelection::new(state, &request.player, request.cards)?
+        let registry = official_formation_registry(&state.enabled_rule_modules);
+        let selected = FormationSelection::new(state, &request.player, request.cards, &registry)?
             .require(&request.formation_id, request.declared_targets)?;
 
         Ok(FormationUsePlan {

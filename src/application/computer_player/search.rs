@@ -1,6 +1,6 @@
 use super::{
-    Candidate, Decision, HandCountCurve, commands, knowledge::HandKnowledge, rollout,
-    scoring::Scoring,
+    Candidate, ComputerDecision, ComputerPolicy, Decision, HandCountCurve, commands,
+    knowledge::HandKnowledge, rollout, scoring::Scoring, tree,
 };
 use crate::application::apply_event;
 use crate::domain::{
@@ -28,9 +28,17 @@ pub(super) struct Plan {
 pub(super) fn choose(
     state: &GameState,
     player: &PlayerId,
-    knowledge: &HandKnowledge,
+    memories: &[HandKnowledge],
     curve: HandCountCurve,
-) -> Result<Candidate, String> {
+    policy: ComputerPolicy,
+) -> Result<ComputerDecision, String> {
+    let seat = state
+        .turn_order
+        .iter()
+        .position(|seat| seat == player)
+        .ok_or("電腦席位不在座次中")?;
+    let knowledge = &memories[seat];
+    let tactical = policy == ComputerPolicy::Lookahead;
     let decision = commands::decision_for_policy(state, player, false)?;
     let depth = if state.phase == Phase::ActiveEffects {
         EFFECT_DEPTH
@@ -46,9 +54,18 @@ pub(super) fn choose(
         curve,
         depth,
         ROOT_ACTIONS,
+        tactical,
     )?;
+    let mut analysis = None;
     let index = if depth > 0 && decision.view.pending_choice.is_none() {
-        rollout::choose(&rules, state, &decision, knowledge, curve, &plans).unwrap_or(0)
+        if tactical {
+            analysis = tree::choose(&rules, state, &decision, memories, curve, &plans);
+        }
+        analysis
+            .as_ref()
+            .map(|result| result.plan)
+            .or_else(|| rollout::choose(&rules, state, &decision, knowledge, curve, &plans))
+            .unwrap_or(0)
     } else {
         0
     };
@@ -56,11 +73,25 @@ pub(super) fn choose(
         .get(index)
         .and_then(|plan| plan.commands.first())
         .ok_or("電腦找不到可提交的命令")?;
-    decision
+    let main_actions = decision
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.role == Some(MainPhaseCommandRole::Action)
+                && !matches!(candidate.command, Command::PassAction { .. })
+        })
+        .count();
+    let candidate = decision
         .candidates
         .into_iter()
         .find(|candidate| &candidate.command == command)
-        .ok_or_else(|| "電腦選招未對應目前可用的命令".into())
+        .ok_or("電腦選招未對應目前可用的命令")?;
+    Ok(ComputerDecision {
+        candidate,
+        main_actions,
+        rollouts: analysis.as_ref().map_or(0, |result| result.rollouts),
+        simulated_gain: analysis.as_ref().map_or(0, |result| result.gain),
+    })
 }
 
 pub(super) fn quick_command(
@@ -71,7 +102,7 @@ pub(super) fn quick_command(
     curve: HandCountCurve,
 ) -> Option<Command> {
     let decision = commands::decision_for_policy(state, player, false).ok()?;
-    plans(rules, state, &decision, knowledge, curve, 0, 1)
+    plans(rules, state, &decision, knowledge, curve, 0, 1, false)
         .ok()?
         .into_iter()
         .next()?
@@ -88,6 +119,7 @@ fn plans(
     curve: HandCountCurve,
     depth: usize,
     main_limit: usize,
+    tactical: bool,
 ) -> Result<Vec<Plan>, String> {
     let scoring = Scoring::new(decision, |card| {
         let definition = state.card_def(card).expect("候選命令使用的牌面必須存在");
@@ -96,6 +128,11 @@ fn plans(
     .with_state(state)
     .with_knowledge(knowledge)
     .with_hand_curve(curve);
+    let scoring = if tactical {
+        scoring.with_tactics()
+    } else {
+        scoring
+    };
     let position = scoring.position_value();
     let mut candidates = decision
         .candidates
@@ -174,11 +211,18 @@ fn plans(
                     let next = commands::decision_for_policy(&projected, &decision.player, false)?;
                     let mut updated = knowledge.clone();
                     updated.observe(&decision.player, &events);
-                    let Some(plan) =
-                        plans(rules, &projected, &next, &updated, curve, depth - 1, 1)?
-                            .into_iter()
-                            .next()
-                    else {
+                    let Some(plan) = plans(
+                        rules,
+                        &projected,
+                        &next,
+                        &updated,
+                        curve,
+                        depth - 1,
+                        1,
+                        tactical,
+                    )?
+                    .into_iter()
+                    .next() else {
                         continue;
                     };
                     plan

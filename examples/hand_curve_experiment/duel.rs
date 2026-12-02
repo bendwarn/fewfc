@@ -1,6 +1,6 @@
 use fewfc::application::{
     GameRecord,
-    computer_player::{HandCountCurve, choose_record_candidate},
+    computer_player::{ComputerPolicy, HandCountCurve, analyze_record_candidate},
 };
 use fewfc::domain::{
     Command, GameEvent, GameOutcome, GamePreparationStage, GameState, GameStatus, Phase, Player,
@@ -10,8 +10,9 @@ use fewfc::infrastructure::SeededDeckPreparation;
 use fewfc::public_view::{PublicGameEvent, Viewer, event_for};
 use fewfc::rules::OfficialRules;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
+use std::time::Instant;
 
-use super::{Check, monitor::Progress, trusted_command::trusted_command};
+use super::{Check, Experiment, monitor::Progress, trusted_command::trusted_command};
 
 const DECISION_LIMIT: usize = 1_000;
 
@@ -28,32 +29,43 @@ struct SeatActivity {
     cards_played: usize,
     passes: usize,
     consecutive_passes: usize,
+    optional_passes: usize,
+    action_opportunities: usize,
+    shielding_cards: usize,
+    shield_only_attacks: usize,
+    search_decisions: usize,
+    deepest_search: usize,
+    decision_micros: Vec<u128>,
 }
 
 pub(super) fn run(
     seed: u64,
     tuned_first: bool,
-    curve: HandCountCurve,
+    experiment: Experiment,
     modules: &[RuleModuleId],
     mut report: impl FnMut(Progress) -> Check<()>,
 ) -> Check<ResultOfDuel> {
     let mut seeds = StdRng::seed_from_u64(seed);
     let mut shuffle = StdRng::seed_from_u64(seeds.random());
-    let seats = ["first", "second"].map(PlayerId::new);
+    let seats = ["first", "second", "third", "fourth"][..experiment.seats]
+        .iter()
+        .map(|name| PlayerId::new(*name))
+        .collect::<Vec<_>>();
+    let teams = ["first", "second"].map(TeamId::new);
     let players = seats
         .iter()
-        .map(|id| Player {
+        .enumerate()
+        .map(|(index, id)| Player {
             id: id.clone(),
-            team: TeamId::new(id.as_str()),
+            team: teams[index % 2].clone(),
         })
         .collect();
-    let tuned = &seats[usize::from(!tuned_first)];
-    let team = TeamId::new(tuned.as_str());
+    let team = teams[usize::from(!tuned_first)].clone();
     // 同一組種子固定座位、牌組與亂數起點，只交換策略。
     let setup = check(OfficialRules::new().configure_versioned_game_with_decks(
         RuleVersion::V5_17,
         players,
-        seats.to_vec(),
+        seats.clone(),
         modules.to_vec(),
         Vec::new(),
     ))?;
@@ -61,7 +73,9 @@ pub(super) fn run(
         setup,
         &mut SeededDeckPreparation::new(seeds.random()),
     ))?;
-    let mut activity = [SeatActivity::default(), SeatActivity::default()];
+    let mut activity = (0..seats.len())
+        .map(|_| SeatActivity::default())
+        .collect::<Vec<_>>();
     advance(&mut record, &mut report)?;
 
     for step in 0..=DECISION_LIMIT {
@@ -120,26 +134,74 @@ pub(super) fn run(
         } else {
             let (player, purpose) = decision_player(state)?;
             let player = player.clone();
-            let policy = if &player == tuned {
-                curve
+            let seat = seats
+                .iter()
+                .position(|seat| seat == &player)
+                .ok_or("缺少決策席次")?;
+            let tuned = teams[seat % 2] == team;
+            let policy = if tuned && experiment.lookahead {
+                ComputerPolicy::Lookahead
+            } else {
+                ComputerPolicy::Original
+            };
+            let curve = if tuned {
+                experiment.curve
             } else {
                 HandCountCurve::Linear
             };
             report(Progress::Waiting(format!(
-                "第 {step} 步 {} ({policy:?}) {purpose} {}",
+                "第 {step} 步 {} ({policy:?}/{curve:?}) {purpose} {}",
                 player.as_str(),
-                board(state),
+                board(state)
             )))?;
-            let selected = choose_record_candidate(&record, &player, policy)?;
-            let command = trusted_command(record.state(), &selected, &mut shuffle)?;
+            let started = Instant::now();
+            let selected = analyze_record_candidate(&record, &player, curve, policy)?;
+            let elapsed = started.elapsed();
+            let command = trusted_command(record.state(), &selected.candidate, &mut shuffle)?;
             let batch = check(record.apply(command))?;
-            let seat = usize::from(player == seats[1]);
-            let action = describe_action(&selected.command, batch.events(), &mut activity[seat]);
+            let stats = &mut activity[seat];
+            stats.decision_micros.push(elapsed.as_micros());
+            stats.search_decisions += usize::from(selected.rollouts > 0);
+            stats.deepest_search = stats.deepest_search.max(selected.rollouts);
+            let passed = matches!(selected.candidate.command, Command::PassAction { .. });
+            if selected.main_actions > 0
+                && (passed
+                    || batch.events().iter().any(|event| {
+                        matches!(
+                            event,
+                            GameEvent::FormationCommitted { .. }
+                                | GameEvent::ProfessionChanged { .. }
+                        )
+                    }))
+            {
+                stats.action_opportunities += 1;
+                stats.optional_passes += usize::from(passed);
+            }
+            for event in batch.events() {
+                if let GameEvent::AttackResolved {
+                    used_cards,
+                    shield_change: Some(_),
+                    hp_changes,
+                    ..
+                } = event
+                    && hp_changes
+                        .iter()
+                        .all(|change| change.change.effective_delta() == 0)
+                {
+                    stats.shield_only_attacks += 1;
+                    stats.shielding_cards += used_cards.len();
+                }
+            }
+            let action = describe_action(&selected.candidate.command, batch.events(), stats);
             report(Progress::Applied(format!(
-                "第 {step} 步 {} ({policy:?}) {action} {} {}",
+                "第 {step} 步 {} ({policy:?}/{curve:?}) {action} 搜尋樣本={} 相對短搜尋估值={:+} 耗時={:.1}ms 可出牌命令={} {} | {}",
                 player.as_str(),
+                selected.rollouts,
+                selected.simulated_gain,
+                elapsed.as_secs_f64() * 1000.0,
+                selected.main_actions,
                 board(record.state()),
-                activity_line(&seats, &activity),
+                activity_line(&seats, &activity)
             )))?;
         }
         advance(&mut record, &mut report)?;
@@ -241,17 +303,19 @@ fn describe_action(command: &Command, events: &[GameEvent], activity: &mut SeatA
     }
 }
 
-fn activity_line(seats: &[PlayerId; 2], activity: &[SeatActivity; 2]) -> String {
+fn activity_line(seats: &[PlayerId], activity: &[SeatActivity]) -> String {
     seats
         .iter()
         .zip(activity)
         .map(|(seat, entry)| {
+            let mut times = entry.decision_micros.clone();
+            times.sort_unstable();
+            let p95 = times.get((times.len() * 95).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0);
             format!(
-                "{} 出牌={} 陣形={} 略過={}",
-                seat.as_str(),
-                entry.cards_played,
-                entry.formations,
-                entry.passes,
+                "{} 出牌={} 陣形={} 略過={} 可出牌時略過={}/{} 只破盾用牌={}/{} 搜尋決策={} 搜尋最多樣本={} p95={:.1}ms",
+                seat.as_str(), entry.cards_played, entry.formations, entry.passes,
+                entry.optional_passes, entry.action_opportunities, entry.shielding_cards,
+                entry.shield_only_attacks, entry.search_decisions, entry.deepest_search, p95 as f64 / 1000.0,
             )
         })
         .collect::<Vec<_>>()

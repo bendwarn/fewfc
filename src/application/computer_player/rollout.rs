@@ -436,7 +436,7 @@ fn position_value(
     )
 }
 
-fn public_seed(decision: &Decision) -> u64 {
+pub(super) fn public_seed(decision: &Decision) -> u64 {
     let mut seed = decision.view.turn_number;
     for byte in decision.player.as_str().bytes() {
         seed = seed.rotate_left(7) ^ u64::from(byte);
@@ -444,10 +444,11 @@ fn public_seed(decision: &Decision) -> u64 {
     seed
 }
 
-struct SimulationRng(u64);
+#[derive(Clone, Copy)]
+pub(super) struct SimulationRng(pub(super) u64);
 
 impl SimulationRng {
-    fn shuffle_prefix<T>(&mut self, items: &mut [T], count: usize) {
+    pub(super) fn shuffle_prefix<T>(&mut self, items: &mut [T], count: usize) {
         for index in 0..count.min(items.len().saturating_sub(1)) {
             // SplitMix64 讓 WASM 與原生測試使用相同的公開種子序列。
             self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);

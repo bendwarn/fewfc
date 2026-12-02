@@ -191,6 +191,7 @@ impl BaseRuleset {
         state: &GameState,
         player: &crate::domain::PlayerId,
         selected_cards: &[CardInstanceId],
+        registry: &crate::rules::FormationRegistry,
     ) -> GameResult<Vec<PlayableAction>> {
         ensure_can_query_playable_actions(state, player)?;
 
@@ -201,6 +202,7 @@ impl BaseRuleset {
                     state,
                     player,
                     selected_cards.to_vec(),
+                    registry,
                 )?
                 .candidates()
                 .into_iter()
@@ -279,7 +281,7 @@ impl BaseRuleset {
                 actions.push(PlayableAction::Pass { reason });
             }
         }
-        let actions = crate::rules::action_detail::attach_to_actions(state, player, actions);
+        let actions = crate::rules::action_detail::attach_to_actions(registry, actions);
         Ok(actions)
     }
 

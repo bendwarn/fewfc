@@ -44,6 +44,7 @@ pub(super) struct Scoring<'a, F> {
     state: Option<&'a GameState>,
     knowledge: Option<&'a HandKnowledge>,
     hand_curve: HandCountCurve,
+    tactical: bool,
     card_def: F,
     formations: OnceCell<FormationRegistry>,
 }
@@ -81,6 +82,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             state: None,
             knowledge: None,
             hand_curve: HandCountCurve::default(),
+            tactical: false,
             card_def,
             formations: OnceCell::new(),
         }
@@ -98,6 +100,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     pub(super) fn with_hand_curve(mut self, hand_curve: HandCountCurve) -> Self {
         self.hand_curve = hand_curve;
+        self
+    }
+
+    pub(super) fn with_tactics(mut self) -> Self {
+        self.tactical = true;
         self
     }
 
@@ -198,11 +205,25 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .iter()
                 .filter(|hand| !self.ally(&hand.player))
                 .map(|hand| {
-                    INFORMATION_PER_CARD
+                    self.information_weight(&hand.player)
                         * knowledge.additional_cards(&hand.player, &hand.cards).len() as i32
                 })
                 .sum()
         })
+    }
+
+    fn information_weight(&self, target: &PlayerId) -> i32 {
+        if !self.tactical {
+            return INFORMATION_PER_CARD;
+        }
+        // 先前一席的手牌關係到攻擊與反制，下一席的手牌關係到能否扛住回擊。
+        1 + i32::from(target == self.previous && self.shield(target) == 0)
+            + i32::from(
+                target == self.next
+                    && self.shield(self.player) == 0
+                    && self.hp(self.team) <= 30
+                    && !self.status_on(target, "CannotAct"),
+            )
     }
 
     fn hand_inspection_value(&self, player: &PlayerId, count: usize) -> i32 {
@@ -232,7 +253,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 });
                 unknown.saturating_sub(remembered) as i32
             });
-        (INFORMATION_PER_CARD * unknown * inspected + size / 2) / size
+        (self.information_weight(player) * unknown * inspected + size / 2) / size
     }
 
     fn inspect_effect_value(&self, player: &PlayerId, count: usize) -> i32 {
@@ -282,9 +303,14 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                                 }
                             )
                         });
-                (!revealed)
-                    .then(|| 2 * hand.min(4) + 2 * i32::from(self.hp(self.team) <= 20))
-                    .unwrap_or(0)
+                if revealed {
+                    return 0;
+                }
+                if self.tactical {
+                    // 留牌後是否真的改變下家的回應，交由不同蓋牌樣本上的對手選擇。
+                    return 2 * i32::from(self.shield(owner) == 0 && hand >= 2);
+                }
+                2 * hand.min(4) + 2 * i32::from(self.hp(self.team) <= 20)
             }
             Some(_) => 22,
             None => 12,
@@ -544,7 +570,15 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             ReturnTeamHp => self.recovery(20),
             ReduceShield => self.shield(self.previous).min(20),
             InspectHand => self.inspection_formation_value(formation),
-            CreateShield => (4 * self.level_sum(cards) - self.shield(self.player)).max(0),
+            CreateShield => {
+                let shield = self.shield(self.player);
+                let gain = (4 * self.level_sum(cards) - shield).max(0);
+                gain + if self.tactical && shield == 0 && gain > 0 {
+                    2 * (self.incoming_pressure() - self.hp(self.team) + 6).clamp(0, 14)
+                } else {
+                    0
+                }
+            }
             SwapTeamHp => 3 * (self.hp(self.opponent) - self.hp(self.team)),
             SummonSpirit => {
                 if self
@@ -1178,6 +1212,28 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         }
     }
 
+    fn incoming_pressure(&self) -> i32 {
+        if self.ally(self.next) || self.status_on(self.next, "CannotAct") {
+            return 0;
+        }
+        let Some(hand) = self
+            .view
+            .hands
+            .iter()
+            .find(|hand| &hand.player == self.next)
+        else {
+            return 0;
+        };
+        let (cards, unknown) = self.known_cards(self.next, &hand.cards);
+        let best = cards
+            .iter()
+            .map(|&card| self.level(card) + 4)
+            .max()
+            .unwrap_or(0);
+        let combo = self.hand_options(self.next, &cards);
+        best.max(7 * i32::from(unknown > 0)) + combo + 2 * (unknown - 1).max(0)
+    }
+
     fn recovery(&self, amount: i32) -> i32 {
         let hp = self.hp(self.team);
         let initial = self
@@ -1187,7 +1243,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             .find(|entry| &entry.team == self.team)
             .map_or(hp, |entry| entry.hp);
         let recovered = amount.min((initial - hp).max(0));
-        recovered + if hp < initial / 2 { recovered } else { 0 }
+        let safety = if self.tactical && self.shield(self.player) == 0 && recovered > 0 {
+            let pressure = self.incoming_pressure();
+            2 * i32::from(hp <= pressure && hp + recovered > pressure) * recovered.min(8)
+        } else {
+            0
+        };
+        recovered + if hp < initial / 2 { recovered } else { 0 } + safety
     }
 
     fn ally(&self, player: &PlayerId) -> bool {
@@ -1231,7 +1293,25 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     fn hand_payment(&self, cards: &[CardInstanceId]) -> i32 {
         let before = self.hand_size(self.player) as usize;
-        self.card_cost(cards)
+        let options = match (
+            self.tactical,
+            self.view
+                .hands
+                .iter()
+                .find(|hand| &hand.player == self.player),
+        ) {
+            (true, Some(hand)) => {
+                let (held, _) = self.known_cards(self.player, &hand.cards);
+                let kept = held
+                    .iter()
+                    .copied()
+                    .filter(|card| !cards.contains(card))
+                    .collect::<Vec<_>>();
+                self.hand_options(self.player, &held) - self.hand_options(self.player, &kept)
+            }
+            _ => 0,
+        };
+        self.card_cost(cards) + options
             - self
                 .hand_curve
                 .delta(before, before.saturating_sub(cards.len()))

@@ -17,31 +17,7 @@ pub(super) fn trusted_command(
     let mut hand = state.hand(next).ok_or("缺少可信隨機性的目標手牌")?.to_vec();
     hand.shuffle(shuffle);
     hand.truncate(count);
-    Ok(match candidate.command.clone() {
-        Command::PerformFormation {
-            player,
-            formation_id,
-            cards,
-            declared_targets,
-        } => Command::PerformFormationWithTrustedRandomness {
-            player,
-            formation_id,
-            cards,
-            declared_targets,
-            random_cards: hand,
-        },
-        Command::UseSpiritSkill {
-            player,
-            skill,
-            selected_card,
-            declared_level,
-        } => Command::UseSpiritSkillWithTrustedRandomness {
-            player,
-            skill,
-            selected_card,
-            declared_level,
-            random_cards: hand,
-        },
-        command => return Err(format!("此命令不接受可信隨機性：{command:?}")),
-    })
+    candidate
+        .with_random_hand(hand)
+        .ok_or_else(|| format!("此命令不接受可信隨機性：{:?}", candidate.command))
 }

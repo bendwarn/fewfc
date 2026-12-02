@@ -4,33 +4,28 @@
 //! 與 `spirit` 提供）。此模組是唯一將這些條款接到合法已提供行動並排序的
 //! 位置。行動識別仍保留在已提供行動上，空的補充內容也是合法的。
 
-use crate::domain::{GameState, PlayerId, SecretStrategy, SpiritSkill};
+use crate::domain::{SecretStrategy, SpiritSkill};
 
 use super::{
     ActionAttackCategory, ActionCost, ActionTarget, ConsequenceCertainty, EffectAmount,
-    EffectFormula, FormationCandidate, ImmediateEffect, PlayableAction, PlayerFacingActionDetail,
-    RuleConsequence, SecretStrategyEffect, SpiritSkillCandidate,
+    EffectFormula, FormationCandidate, FormationRegistry, ImmediateEffect, PlayableAction,
+    PlayerFacingActionDetail, RuleConsequence, SecretStrategyEffect, SpiritSkillCandidate,
 };
 
 pub(crate) fn attach_to_actions(
-    state: &GameState,
-    player: &PlayerId,
+    registry: &FormationRegistry,
     actions: Vec<PlayableAction>,
 ) -> Vec<PlayableAction> {
     actions
         .into_iter()
-        .map(|action| attach_to_action(state, player, action))
+        .map(|action| attach_to_action(registry, action))
         .collect()
 }
 
-fn attach_to_action(
-    state: &GameState,
-    _player: &PlayerId,
-    mut action: PlayableAction,
-) -> PlayableAction {
+fn attach_to_action(registry: &FormationRegistry, mut action: PlayableAction) -> PlayableAction {
     match &mut action {
         PlayableAction::PerformFormation(candidate) => {
-            candidate.detail = formation_detail(state, candidate)
+            candidate.detail = formation_detail(registry, candidate)
         }
         PlayableAction::ChangeProfession(candidate) => {
             candidate.detail = profession_change_detail()
@@ -46,10 +41,11 @@ fn attach_to_action(
     action
 }
 
-fn formation_detail(state: &GameState, candidate: &FormationCandidate) -> PlayerFacingActionDetail {
+fn formation_detail(
+    registry: &FormationRegistry,
+    candidate: &FormationCandidate,
+) -> PlayerFacingActionDetail {
     let mut consequences = Vec::new();
-
-    let registry = crate::rules::official_formation_registry(&state.enabled_rule_modules);
     let formation = registry
         .formation(&candidate.formation_id)
         .expect("a selected formation candidate must remain in its registry");
@@ -222,7 +218,7 @@ pub(crate) fn discard_retrieval_detail(hp_cost: i32) -> PlayerFacingActionDetail
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{CardInstanceId, Element, GameSetup, Phase};
+    use crate::domain::{CardInstanceId, Element, GameSetup, PlayerId};
     use crate::rules::{
         FormationEffect, ProfessionAbilityCandidate, ProfessionAbilityEffect,
         ProfessionChangeCandidate, RuleException, TrustedRandomness,
@@ -357,12 +353,10 @@ mod tests {
                 rules.default_rule_modules(),
             )
             .expect("official default configuration must be valid");
-        let mut state = GameState::from_setup(&setup);
-        state.phase = Phase::ActiveEffects;
         let pending = PlayerFacingActionDetail::pending_composition();
+        let registry = crate::rules::official_formation_registry(&setup.enabled_rule_modules);
         let actions = attach_to_actions(
-            &state,
-            &alice,
+            &registry,
             vec![
                 PlayableAction::PerformFormation(FormationCandidate {
                     formation_id: crate::rules::echo::PURE_FIRE.to_string(),
