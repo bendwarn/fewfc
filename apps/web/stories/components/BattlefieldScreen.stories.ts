@@ -303,6 +303,12 @@ export const TwoPlayerAlwaysExpanded: Story = {
 const manyOpponentCards = woodVisualState(true)
 manyOpponentCards.currentPlayer = 'bob'
 manyOpponentCards.hands.find(hand => hand.player === 'bob')!.cards = { kind: 'hidden', count: 14 }
+manyOpponentCards.professions = [{ player: 'bob', id: 'ink-seeker', name: '尋墨客', abilities: ['觀星', '借勢'] }]
+manyOpponentCards.shields = [{ player: 'bob', value: 20 }]
+manyOpponentCards.teamStars = [{ team: 'moon', star: 'Metal' }]
+manyOpponentCards.starHistories = [{ player: 'bob', stars: ['Fire', 'Earth', 'Metal'] }]
+manyOpponentCards.spirits = [{ player: 'bob', spirit: 'Fire', power: 2 }]
+manyOpponentCards.pouches = [{ owner: 'bob', card: null }]
 export const ExpandedOpponentHand: Story = {
   args: { state: manyOpponentCards, showMotionDemo: true },
   decorators: [darkThemeDecorator],

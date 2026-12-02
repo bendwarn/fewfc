@@ -194,7 +194,7 @@ test('desktop two-player story aligns the opponent with the formation and keeps 
 })
 
 for (const width of [1366, 390]) {
-  test(`expanded opponent card backs stay within the fixed player row at ${width}`, async ({ page }) => {
+  test(`expanded opponent information scrolls within the fixed player row at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto(visualStory('expanded-opponent-hand'))
     const opponents = page.locator('.seat-top')
@@ -211,12 +211,23 @@ for (const width of [1366, 390]) {
     expect(new Set(before.map(r => r.height)).size).toBe(1)
     const seat = await active.boundingBox()
     const backs = await active.locator('.seat-hand-backs').boundingBox()
-    const identity = await active.locator('.player-identity').boundingBox()
+    const playerInfo = active.getByRole('group', { name: '小華的玩家資訊' })
+    const identity = await playerInfo.boundingBox()
     expect(backs!.x - identity!.x - identity!.width).toBeLessThanOrEqual(6)
     expect(backs!.x).toBeGreaterThanOrEqual(identity!.x + identity!.width)
     expect(backs!.y).toBeGreaterThanOrEqual(seat!.y)
     expect(backs!.y + backs!.height).toBeLessThanOrEqual(seat!.y + seat!.height)
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0)
+
+    expect(await playerInfo.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+    await playerInfo.hover()
+    await page.mouse.wheel(0, 180)
+    await expect.poll(() => playerInfo.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+    await expect(playerInfo.getByText('錦囊・覆蓋牌', { exact: true })).toBeInViewport({ ratio: 1 })
+    expect(await active.boundingBox()).toEqual(seat)
+    await playerInfo.press('Home')
+    await expect.poll(() => playerInfo.evaluate(element => element.scrollTop)).toBe(0)
+
     if (width > 900) {
       await page.getByRole('button', { name: '切換回合提示' }).click()
       await expect(opponents.filter({ has: page.locator('.seat-hand-backs') })).toHaveCount(0)

@@ -1,8 +1,8 @@
 use crate::application::{GameRecord, RecordedDecision, RecordedDecisionSource, replay_frame};
 use crate::domain::targeting::{RulePlayerTarget, TurnOrderTargets};
 use crate::domain::{
-    CardDefId, CardInstanceId, CardOrigin, ChoiceAnswer, ChoiceId, Command, Element, GameError,
-    GameEvent, GamePreparationStage, GameSetup, GameState, GameStatus, PassActionReason,
+    CardDefId, CardInstanceId, CardOrigin, CardZone, ChoiceAnswer, ChoiceId, Command, Element,
+    GameError, GameEvent, GamePreparationStage, GameSetup, GameState, GameStatus, PassActionReason,
     PendingChoiceKind, PendingRandomness, Phase, Player, PlayerDeckList, PlayerId, ProfessionId,
     RuleModuleId, SecretStrategy, SecretStrategyDecision, SpiritKind, SpiritSkill, StatusDuration,
     StatusOwner, TargetDecl, TeamHp, TeamId, TrustedRandomnessAnswer, TurnDrawSkipReason,
@@ -16,7 +16,7 @@ use crate::rules::{
     PlayableAction, PlayerFacingActionDetail,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 競賽核心的伺服器專用 JSON 入口；一般玩家 API 不會自動取得此授權邊界。
 pub fn handle_competition_request_json(input: &str) -> Result<String, String> {
@@ -616,6 +616,7 @@ fn response_for(
         formation_names,
     );
     state.set_chain_strategy_options(chain_strategy_options);
+    state.set_exposed_hand_card_ids(record.state(), record.events());
     state.set_terminal_resolution(terminal_resolution_for(
         &record.recorded_decisions(),
         viewer.clone(),
@@ -668,6 +669,7 @@ fn replay_response_for(
         card_facts,
         formation_names,
     );
+    state.set_exposed_hand_card_ids(&frame.state, &frame.events);
     state.set_terminal_resolution(terminal_resolution_for(
         &recorded_prefix,
         viewer.clone(),
@@ -2121,6 +2123,7 @@ impl WebPublicGameState {
                 .map(|hand| WebPlayerHand {
                     player: hand.player.as_str().to_string(),
                     cards: WebCardRefs::from_public(hand.cards, labels, card_facts),
+                    exposed_card_ids: Vec::new(),
                 })
                 .collect(),
             deck_count: state.deck_count,
@@ -2501,6 +2504,52 @@ impl WebPublicGameState {
         }
     }
 
+    fn set_exposed_hand_card_ids(&mut self, state: &GameState, events: &[GameEvent]) {
+        let mut revealed = HashMap::<&str, HashSet<CardInstanceId>>::new();
+        for event in events {
+            match event {
+                GameEvent::HandRevealed { player, cards } => {
+                    revealed.entry(player.as_str()).or_default().extend(cards);
+                }
+                GameEvent::CardsMoved { card_moves } => {
+                    for movement in card_moves {
+                        if let CardZone::Hand(player) = &movement.to
+                            && matches!(
+                                movement.from,
+                                CardZone::Discard | CardZone::PlayerDiscard(_)
+                            )
+                        {
+                            revealed
+                                .entry(player.as_str())
+                                .or_default()
+                                .insert(movement.card);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for hand in &mut self.hands {
+            let revealed_cards = revealed.get(hand.player.as_str());
+            // 只標記此觀看者已可見的目前手牌，公開展示的歷史不會擴大手牌檢視權限。
+            hand.exposed_card_ids = match &hand.cards {
+                WebCardRefs::Known { cards } => cards
+                    .iter()
+                    .map(|card| card.id)
+                    .filter(|id| {
+                        state.exposed_foreign_cards.contains(id)
+                            || revealed_cards.is_some_and(|cards| cards.contains(id))
+                    })
+                    .collect(),
+                WebCardRefs::PartiallyKnown { cards } => {
+                    cards.iter().flatten().map(|card| card.id).collect()
+                }
+                WebCardRefs::Hidden { .. } => Vec::new(),
+            };
+        }
+    }
+
     fn set_terminal_resolution(&mut self, terminal_resolution: Option<WebTerminalResolution>) {
         self.terminal_resolution = terminal_resolution;
     }
@@ -2675,6 +2724,8 @@ enum WebSpiritInterpretationSkill {
 struct WebPlayerHand {
     player: String,
     cards: WebCardRefs,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    exposed_card_ids: Vec<CardInstanceId>,
 }
 
 #[derive(Serialize)]
@@ -7713,6 +7764,78 @@ mod tests {
         );
         assert_eq!(json["state"]["playerDecks"][0]["cards"]["count"], 56);
         assert_eq!(json["state"]["playerDecks"][1]["cards"]["count"], 55);
+    }
+
+    #[test]
+    fn web_hand_exposure_ids_only_describe_visible_current_hand_cards() {
+        let alice = PlayerId::new("alice");
+        let bob = PlayerId::new("bob");
+        let foreign = CardInstanceId::new(1);
+        let revealed = CardInstanceId::new(2);
+        let private = CardInstanceId::new(3);
+        let discarded = CardInstanceId::new(4);
+        let retrieved = CardInstanceId::new(5);
+        let setup = GameSetup::two_player(alice.clone(), bob.clone(), 30);
+        let mut state = GameState::from_setup(&setup);
+        state.hands[0].cards = vec![private, revealed, foreign, retrieved];
+        state.exposed_foreign_cards.push(foreign);
+        state.discard.push(discarded);
+        let events = [
+            GameEvent::HandRevealed {
+                player: alice.clone(),
+                cards: vec![revealed, discarded],
+            },
+            GameEvent::HandInspected {
+                viewer: bob.clone(),
+                target: alice.clone(),
+                cards: vec![private, revealed, foreign],
+            },
+            GameEvent::CardsMoved {
+                card_moves: vec![
+                    crate::domain::CardMoveDelta {
+                        card: retrieved,
+                        from: CardZone::Discard,
+                        to: CardZone::Hand(alice.clone()),
+                    },
+                    crate::domain::CardMoveDelta {
+                        card: private,
+                        from: CardZone::DeckTop,
+                        to: CardZone::Hand(alice.clone()),
+                    },
+                ],
+            },
+        ];
+
+        for (viewer, kind, expected) in [
+            (
+                Viewer::Player(alice),
+                "known",
+                vec![revealed, foreign, retrieved],
+            ),
+            (Viewer::Replay, "known", vec![revealed, foreign, retrieved]),
+            (Viewer::Player(bob), "partiallyKnown", vec![foreign]),
+            (Viewer::Observer, "partiallyKnown", vec![foreign]),
+        ] {
+            let mut web = WebPublicGameState::from_public(
+                crate::public_view::state_for(&state, viewer),
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            );
+            web.set_exposed_hand_card_ids(&state, &events);
+            let json = serde_json::to_value(web).unwrap();
+            let hand = &json["hands"][0];
+            assert_eq!(hand["cards"]["kind"], kind);
+            assert_eq!(hand["exposedCardIds"], serde_json::json!(expected));
+            assert_eq!(hand["cards"]["cards"][2]["id"], serde_json::json!(foreign));
+            if kind == "known" {
+                assert_eq!(hand["cards"]["cards"][0]["id"], serde_json::json!(private));
+            } else {
+                assert!(hand["cards"]["cards"][0].is_null());
+                assert!(hand["cards"]["cards"][1].is_null());
+                assert!(hand["cards"]["cards"][3].is_null());
+            }
+        }
     }
 
     #[test]

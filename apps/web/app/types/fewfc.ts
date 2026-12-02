@@ -51,6 +51,8 @@ export type PublicCardRefs =
 export interface PublicPlayerHand {
   player: PlayerId
   cards: PublicCardRefs
+  /** 此觀看者可見且曾公開的目前手牌。 */
+  exposedCardIds?: CardInstanceId[]
 }
 
 export interface PublicCoveredPassive {

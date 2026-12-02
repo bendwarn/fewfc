@@ -14,6 +14,7 @@ twoPlayerState.environment = 'Water'
 
 const fourPlayerState = createFourPlayerGameState()
 const exposedForeignHandState = createFourPlayerGameState()
+exposedForeignHandState.hands.find(hand => hand.player === 'alice')!.exposedCardIds = [exampleCards[1]!.id]
 exposedForeignHandState.hands.find(hand => hand.player === 'bob')!.cards = {
   kind: 'partiallyKnown',
   cards: [exampleCards[0]!, null, exampleCards[1]!],
@@ -246,7 +247,8 @@ export const FourPlayerReplayPerspective: Story = {
     const page = within(canvasElement.ownerDocument.body)
     const detail = await page.findByRole('dialog', { name: '小明的對局資訊' })
     await waitFor(() => expect(detail).toBeVisible())
-    await expect(within(detail).getByRole('img', { name: '火 3' })).toBeVisible()
+    const hand = within(detail).getByRole('region', { name: '重播手牌' })
+    await expect(within(hand).getByRole('img', { name: '火 3' })).toBeVisible()
   },
 }
 
@@ -264,6 +266,14 @@ export const LivePublicForeignHand: Story = {
     await expect(within(dialog).getByRole('img', { name: '火 3' })).toBeVisible()
     await expect(within(dialog).getByRole('img', { name: '水 2' })).toBeVisible()
     await expect(dialog.querySelectorAll('.hand-detail-cards .playing-card')).toHaveLength(2)
+    await userEvent.click(within(dialog).getByRole('button', { name: '關閉詳情' }))
+    await userEvent.click(canvas.getByRole('button', { name: '查看小明的詳細資訊' }))
+    const ownDetail = await page.findByRole('dialog', { name: '小明的對局資訊' })
+    await waitFor(() => expect(ownDetail).toBeVisible())
+    const publicHand = within(ownDetail).getByRole('region', { name: '已公開手牌' })
+    await expect(within(publicHand).getByRole('img', { name: '水 2' })).toBeVisible()
+    await expect(within(publicHand).getAllByRole('img')).toHaveLength(1)
+    await expect(within(canvas.getByLabelText('小明的手牌')).getByRole('img', { name: '火 3' })).toBeVisible()
   },
 }
 
@@ -314,6 +324,10 @@ export const MultiModulePlayerDetail: Story = {
     await expect(aliceFacts).toHaveTextContent('2 張')
     await expect(aliceFacts).toHaveTextContent('尋墨客')
     await expect([...aliceFacts.querySelectorAll('dt')].some(label => label.textContent === '公開牌')).toBe(true)
+    const professionHeading = within(aliceDetail).getByRole('heading', { name: '職業能力' })
+    const abilities = within(professionHeading.parentElement!).getAllByRole('listitem')
+    await expect(abilities.map(ability => ability.textContent)).toEqual(['觀星', '借勢'])
+    await expect(within(aliceDetail).queryByRole('region', { name: '已公開手牌' })).not.toBeInTheDocument()
     const aliceStatuses = aliceDetail.querySelector('.player-detail-statuses')
     if (!aliceStatuses) throw new Error('玩家詳情應顯示狀態清單')
     await expect(aliceStatuses).toHaveTextContent('烈風暴雨')

@@ -68,7 +68,7 @@
       :aria-label="seatAriaLabel(seat.player)"
       :aria-current="isActing(seat.player) ? 'true' : undefined"
     >
-      <div class="player-identity">
+      <div class="player-identity" role="group" :aria-label="`${playerLabel(seat.player)}的玩家資訊`" tabindex="0">
         <div class="player-heading">
           <span
             v-if="mode === 'live'"
@@ -336,10 +336,10 @@
           <div v-if="coveredPassiveSummary(playerDetailPlayer)"><dt>蓋牌</dt><dd>{{ coveredPassiveSummary(playerDetailPlayer) }}</dd></div>
           <div v-for="card in exposedDeckCards(playerDetailPlayer)" :key="`detail-exposed-${card.id}`"><dt>公開牌</dt><dd>{{ card.label }}</dd></div>
         </dl>
-        <section v-if="visibleHandCards(playerDetailPlayer).length" class="player-detail-known-hand" aria-label="已公開手牌">
-          <h3 class="player-detail-section-title">已公開手牌</h3>
+        <section v-if="playerDetailHandCards.length" class="player-detail-known-hand" :aria-label="playerDetailHandTitle">
+          <h3 class="player-detail-section-title">{{ playerDetailHandTitle }}</h3>
           <div class="player-detail-known-hand-cards">
-            <GameCard v-for="card in visibleHandCards(playerDetailPlayer)" :key="`public-hand-${card.id}`" :card="card" :interpretations="state.cardInterpretations" />
+            <GameCard v-for="card in playerDetailHandCards" :key="card.id" :card="card" :interpretations="state.cardInterpretations" />
           </div>
         </section>
         <h3 class="player-detail-section-title">目前狀態</h3>
@@ -349,9 +349,12 @@
           <li v-for="effect in persistentEffectsFor(playerDetailPlayer)" :key="`player-effect-${effect.key}`">{{ effect.label }}</li>
           <li v-if="!counterEffectsFor(playerDetailPlayer).length && shieldFor(playerDetailPlayer) === 0 && !persistentEffectsFor(playerDetailPlayer).length">目前沒有持續狀態</li>
         </ul>
-        <p v-if="professionFor(playerDetailPlayer)?.abilities.length" class="player-profession-summary">
-          <strong>職業能力</strong>{{ professionFor(playerDetailPlayer)!.abilities.join('、') }}
-        </p>
+        <section v-if="professionFor(playerDetailPlayer)?.abilities.length" class="player-profession-summary">
+          <h3>職業能力</h3>
+          <ul role="list">
+            <li v-for="ability in professionFor(playerDetailPlayer)!.abilities" :key="ability">{{ ability }}</li>
+          </ul>
+        </section>
       </template>
     </BattlefieldDetailLayer>
   </section>
@@ -568,6 +571,14 @@ const handDetailTitle = computed(() => {
     : `${playerLabel(player)}的手牌 ${total}`
 })
 const playerDetailTitle = computed(() => playerDetailPlayer.value ? `${playerLabel(playerDetailPlayer.value)}的對局資訊` : '玩家資訊')
+const playerDetailHandTitle = computed(() => props.mode === 'replay' ? '重播手牌' : '已公開手牌')
+const playerDetailHandCards = computed(() => {
+  const hand = props.state.hands.find(entry => entry.player === playerDetailPlayer.value)
+  if (!hand || hand.cards.kind === 'hidden') return []
+  if (hand.cards.kind === 'partiallyKnown') return hand.cards.cards.filter((card): card is PublicCard => card !== null)
+  if (props.mode === 'replay') return hand.cards.cards
+  return hand.cards.cards.filter(card => hand.exposedCardIds?.includes(card.id))
+})
 
 watch(
   [
@@ -909,7 +920,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .player-seat.acting { border-color: color-mix(in srgb, var(--battle-accent) 82%, white); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--battle-accent) 56%, transparent), 0 0 20px color-mix(in srgb, var(--battle-accent) 20%, transparent), 0 10px 24px rgba(0,0,0,.14); }
 .player-seat.needs-response { border-color: #69c3b0; box-shadow: inset 0 0 0 1px rgba(105,195,176,.42), 0 0 20px rgba(105,195,176,.21); }
 .player-seat.is-expanded { z-index: 4; }
-.player-identity { @apply flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1; grid-column: 1 / -1; grid-row: 1; }
+.player-identity { @apply flex min-h-0 min-w-0 max-h-full max-w-full flex-wrap items-center gap-x-2 gap-y-1 overflow-y-auto; grid-column: 1 / -1; grid-row: 1; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--glass-stroke) transparent; }
+.player-identity:focus-visible { outline: 2px solid var(--battle-accent); outline-offset: 2px; }
 .player-heading { @apply flex min-w-0 items-center gap-2; }
 .player-name-block { @apply grid min-w-0; }
 .player-name-block strong { @apply max-w-48 truncate; font-size: 16px; color: var(--app-text); }
@@ -930,10 +942,10 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .player-detail-toggle, .compact-hand-button { @apply inline-flex min-h-8 items-center justify-center rounded-lg px-3 text-xs whitespace-nowrap; border: 1px solid var(--glass-stroke); background: color-mix(in srgb, var(--glass-surface-strong) 78%, transparent); color: var(--app-text); }
 .player-detail-toggle:hover, .compact-hand-button:hover { border-color: var(--battle-accent); color: var(--battle-accent); }
 .player-detail-toggle:focus-visible, .compact-hand-button:focus-visible { outline: 2px solid var(--battle-accent); outline-offset: 2px; }
-.player-expanded-summary { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: 2px 10px; max-height: 32px; overflow: hidden; color: var(--stage-text-soft); font-size: 11px; line-height: 15px; }
-.player-expanded-summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-expanded-summary { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: 2px 10px; color: var(--stage-text-soft); font-size: 11px; line-height: 15px; }
+.player-expanded-summary span { min-width: 0; overflow-wrap: anywhere; }
 .seat-top.is-expanded { grid-template-columns: var(--player-identity-width) minmax(0, 1fr) auto; column-gap: 6px; }
-.seat-top.is-expanded .player-identity { grid-column: 1; grid-row: 1 / 3; max-height: 100%; overflow: hidden; }
+.seat-top.is-expanded .player-identity { grid-column: 1; grid-row: 1 / 3; }
 .seat-top.is-expanded .compact-hand-button { grid-column: 3; grid-row: 2; }
 .seat-top.is-expanded .player-detail-toggle { grid-column: 3; grid-row: 1; align-self: start; }
 .seat-hand-backs { grid-column: 2; grid-row: 1 / 3; display: flex; align-items: center; width: max-content; max-width: 100%; height: 44px; min-width: 0; overflow: auto hidden; padding: 2px 6px; scrollbar-width: thin; scrollbar-color: var(--glass-stroke) transparent; }
@@ -943,7 +955,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .seat-top .compact-hand-count { @apply block self-center; grid-row: 2; grid-column: 1; color: var(--stage-text-soft); font-size: 12px; }
 .seat-top .compact-hand-button { justify-self: start; }
 .seat-top .player-detail-toggle { grid-row: 2; grid-column: 2; }
-.seat-bottom .player-identity { @apply content-center; grid-column: 1; grid-row: 1; }
+.seat-bottom .player-identity { align-content: safe center; grid-column: 1; grid-row: 1; }
 .player-seat.is-expanded .player-heading { max-width: 100%; }
 .player-seat.is-expanded .player-name-block strong { max-width: 100%; }
 .seat-bottom .player-detail-toggle { grid-column: 3; grid-row: 1; align-self: start; }
@@ -1019,7 +1031,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .player-detail-statuses { @apply grid list-none gap-2 p-0; }
 .player-detail-statuses li { @apply rounded-lg px-3 py-2 text-xs leading-5; border: 1px solid var(--glass-stroke); background: var(--glass-surface); }
 .player-profession-summary { @apply mt-4 grid gap-1 text-xs leading-5; color: var(--app-text-muted); }
-.player-profession-summary strong { color: var(--app-accent-strong); }
+.player-profession-summary h3 { @apply m-0 font-bold; color: var(--app-accent-strong); }
+.player-profession-summary ul { @apply m-0 grid list-none gap-1 p-0; }
 .detail-response-callout { @apply sticky top-0 z-2 mb-4 grid gap-3 rounded-xl p-3; border: 1px solid rgba(101,190,169,.55); background: linear-gradient(135deg, rgba(32,109,93,.22), rgba(15,46,41,.87)); box-shadow: 0 8px 20px rgba(0,0,0,.2); }
 .detail-response-callout > div { @apply grid gap-1; }
 .detail-response-callout strong { color: #9ce0cf; font-size: 12px; }
@@ -1079,7 +1092,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-top.is-expanded .player-name-block { line-height: 1.2; }
   .seat-top.is-expanded .player-name-block strong { font-size: 14px; }
   .seat-top.is-expanded :is(.profession-badge, .turn-status, .response-status) { padding: 2px 6px; font-size: 10px; }
-  .seat-top.is-expanded .player-expanded-summary { font-size: 10px; line-height: 12px; max-height: 24px; }
+  .seat-top.is-expanded .player-expanded-summary { font-size: 10px; line-height: 12px; }
 }
 
 @media (max-width: 600px) {
@@ -1109,12 +1122,11 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-top .player-name-block strong { max-width: 100%; font-size: 10px; }
   .seat-top .team-label { font-size: 7px; }
   .seat-top .profession-badge, .seat-top .effect-summary, .seat-top .counter-badge, .seat-top .shield-badge, .seat-top .turn-status, .seat-top .response-status { padding: 2px 4px; font-size: 7px; }
-  .seat-top .player-statuses { max-height: 20px; flex-wrap: nowrap; overflow: hidden; }
   .seat-top .compact-hand-count { font-size: 8px; }
   .seat-hand-backs { height: 30px; padding-inline: 5px; }
   .seat-hand-backs img { flex-basis: 18px; width: 18px; height: 27px; }
   .seat-hand-backs img + img { margin-left: -10px; }
-  .player-expanded-summary { max-height: 24px; gap: 0 5px; font-size: 8px; line-height: 12px; }
+  .player-expanded-summary { gap: 0 5px; font-size: 8px; line-height: 12px; }
   .player-detail-toggle, .compact-hand-button { min-height: 22px; padding: 0 6px; font-size: 8px; }
   .seat-bottom { gap: 5px; }
   .seat-top .seat-discard-control :deep(.discard-pile-trigger) { width: 20px; }
@@ -1123,9 +1135,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-bottom .player-heading .avatar { width: 24px; height: 24px; font-size: 10px; }
   .seat-bottom .player-name-block strong { max-width: 70px; font-size: 12px; }
   .seat-bottom .team-label { font-size: 7px; }
-  .seat-bottom .player-identity { align-content: center; gap: 3px; }
+  .seat-bottom .player-identity { gap: 3px; }
   .seat-bottom .profession-badge, .seat-bottom .effect-summary, .seat-bottom .counter-badge, .seat-bottom .shield-badge, .seat-bottom .turn-status, .seat-bottom .response-status { padding: 2px 4px; font-size: 7px; }
-  .seat-bottom .player-statuses { max-height: 20px; flex-wrap: nowrap; overflow: hidden; }
   .seat-bottom .seat-hand { gap: 3px; padding: 16px 5px 8px; }
   .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(36px, 12vw, 52px); min-width: 32px; }
   .shared-discard-dock { top: 4px; right: 4px; }
