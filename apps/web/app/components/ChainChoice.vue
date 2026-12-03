@@ -1,6 +1,6 @@
 <template>
   <section class="chain-choice">
-    <h3>錦囊給予對象</h3>
+    <h3>給予對象</h3>
     <p v-if="pouchOwners.length === 1" class="choice-selection-summary">
       錦囊給予：{{ playerLabel(pouchOwner ?? pouchOwners[0] ?? '') }}
     </p>

@@ -133,18 +133,27 @@ test('chain selection updates stages, pressed states, confirmation, and strategy
   await expect(dialog.locator('.choice-selection-summary')).toContainText('錦囊給予：小明')
   await expect(dialog.getByLabel('選擇錦囊持有者')).toHaveCount(0)
   const headings = dialog.getByRole('heading', { level: 3 })
-  await expect(headings).toHaveText(['錦囊給予對象', '選擇錦囊牌'])
+  await expect(headings).toHaveText(["給予對象", "選擇錦囊牌"]);
   const matrix = dialog.getByLabel('連環錦囊牌組矩陣')
   await expect(matrix).toHaveCSS('margin-top', '8px')
   const pouch = matrix.getByRole('button', { name: /：金 2 級/ })
   await pouch.click()
   await expect(pouch).toHaveAttribute('aria-pressed', 'true')
   await expect(dialog.getByRole('button', { name: '確認', exact: true })).toBeEnabled()
-  await expect(headings).toHaveText(['錦囊給予對象', '選擇錦囊牌', '選擇觸發牌（可選）'])
+  await expect(headings).toHaveText([
+    "給予對象",
+    "選擇錦囊牌",
+    "選擇觸發牌（可選）",
+  ]);
   const trigger = dialog.getByLabel('連環觸發牌組矩陣').getByRole('button', { name: /：木 3 級/ })
   await trigger.click()
   await expect(trigger).toHaveAttribute('aria-pressed', 'true')
-  await expect(headings).toHaveText(['錦囊給予對象', '選擇錦囊牌', '選擇觸發牌（可選）', '觸發秘計'])
+  await expect(headings).toHaveText([
+    "給予對象",
+    "選擇錦囊牌",
+    "選擇觸發牌（可選）",
+    "觸發秘計",
+  ]);
   await dialog.getByLabel('選擇秘計').getByRole('button', { name: '牽羊' }).click()
   await expect(dialog.locator('.action-detail')).toContainText('從牌組與棄牌堆各選兩張交換，之後洗牌')
 })

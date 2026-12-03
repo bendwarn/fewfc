@@ -551,7 +551,7 @@
             <div>
               <h2>{{ pouchChoiceKind === 'chain' ? '連環：選擇牌組牌' : '牽羊：交換牌' }}</h2>
               <p v-if="pouchChoiceKind === 'chain'">
-                先選擇錦囊給予對象，再依五行與等級選一張作為錦囊；也可再選一張公開觸發秘計。
+                先選擇給予對象，再依五行與等級選一張作為錦囊；也可再選一張公開觸發秘計。
               </p>
               <p v-else>各選 {{ pouchSwapRequiredCount }} 張牌組牌與棄牌交換，之後洗牌。</p>
 

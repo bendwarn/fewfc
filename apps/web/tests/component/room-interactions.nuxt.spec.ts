@@ -118,12 +118,12 @@ describe('ChainChoice', () => {
 
     expect(wrapper.find('.choice-selection-summary').text()).toContain('錦囊給予：甲')
     expect(wrapper.find('[aria-label="選擇錦囊持有者"]').exists()).toBe(false)
-    expect(wrapper.findAll('h3').map(heading => heading.text())).toEqual([
-      '錦囊給予對象',
-      '選擇錦囊牌',
-      '選擇觸發牌（可選）',
-      '觸發秘計',
-    ])
+    expect(wrapper.findAll("h3").map((heading) => heading.text())).toEqual([
+      "給予對象",
+      "選擇錦囊牌",
+      "選擇觸發牌（可選）",
+      "觸發秘計",
+    ]);
   })
 
   it('keeps the existing selected owner and selector when multiple recipients are available', async () => {
