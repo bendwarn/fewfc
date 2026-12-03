@@ -19,6 +19,10 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 GameOutcome::Draw => 0,
             };
         }
+        self.board_value()
+    }
+
+    pub(super) fn board_value(&self) -> i32 {
         // 座次、階段、上回合事實與待選擇事項用來決定可用效果。
         // 選擇與隨機性本身由搜尋結算，公開的持續資源在下列各項計分。
         let initiative = self
@@ -308,8 +312,9 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .map(|effect| {
                 self.side(&effect.owner)
                     * match effect.kind {
-                        // 延後結算折半計價。實際扣血後會從生命差反映。
-                        JianghuStateKind::Poison => -15 * effect.remaining_turns.min(3) as i32,
+                        JianghuStateKind::Poison => {
+                            -self.poison_pressure(&effect.owner, effect.remaining_turns)
+                        }
                         JianghuStateKind::SnowTreading => 8,
                         JianghuStateKind::ThousandBlades => 10,
                     }

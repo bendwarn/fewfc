@@ -4,6 +4,8 @@ use crate::rules::SpiritSkillEffect;
 use crate::rules::pouch::LURE_SPIRIT_STATUS;
 use crate::rules::spirit::{player_facing_effect, skill_cost, skills_for};
 
+const SPIRIT_SKILL_WEIGHTS: [i32; 6] = [45, 42, 37, 29, 20, 11];
+
 pub(in crate::application::computer_player) struct DamageProgress<'a> {
     own: TeamPressure<'a>,
     opponent: TeamPressure<'a>,
@@ -201,65 +203,104 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
         let next = self.next_after(owner);
         let own_team = self.team_of(owner);
         let target_team = self.team_of(target);
-        let mut best = 0;
-        for skill in skills_for(kind) {
-            let effect = player_facing_effect(skill);
-            let value = match effect {
-                SpiritSkillEffect::DamagePreviousTeam { amount } if target_team != own_team => {
-                    self.health_loss(target_team, amount as i32)
-                }
-                SpiritSkillEffect::RecoverOwnTeam { amount } => {
-                    let available = self.health_change(own_team, amount as i32);
-                    if skill == SpiritSkill::Bloom && power == skill_cost(skill) {
-                        // 滿靈力木靈也能在遭受致命傷害時自動綻放。
-                        available.max(self.incoming_attack(owner).min(amount as i32) * 2)
-                    } else {
-                        available
+        let skill_values = skills_for(kind)
+            .into_iter()
+            .map(|skill| {
+                let effect = player_facing_effect(skill);
+                let value = match effect {
+                    SpiritSkillEffect::DamagePreviousTeam { amount } if target_team != own_team => {
+                        self.health_loss(target_team, amount as i32)
                     }
-                }
-                SpiritSkillEffect::DiscardSelectedCardAndIncreaseTurnDraw { .. }
-                | SpiritSkillEffect::IncreaseTurnDraw { .. } => self.extra_draw_value(
-                    owner,
-                    self.hand_size(owner).saturating_sub(1) as usize,
-                    1,
-                ),
-                SpiritSkillEffect::InterpretSelectedCardLevel => {
-                    let (cards, unknown) = self.visible_hand(owner);
-                    let lowest = cards.iter().map(|&card| self.level(card)).min();
-                    4 * lowest
-                        .or((unknown > 0).then_some(3))
-                        .map_or(0, |level| 5 - level)
-                }
-                SpiritSkillEffect::ProtectNextPlayerFromAttack => {
-                    -self.health_change(own_team, -self.incoming_attack(owner))
-                }
-                SpiritSkillEffect::SetOwnShield { amount } => {
-                    self.shield_value(owner, amount as i32)
-                        - self.shield_value(owner, self.shield(owner))
-                }
-                SpiritSkillEffect::InspectRandomNextPlayerHandCards { count }
-                    if self.team_of(next) != own_team =>
-                {
-                    2 * (count as i32).min(self.visible_hand(next).1)
-                }
-                SpiritSkillEffect::DiscardNextPlayerDeckAndDamageByHighestLevel {
-                    multiplier,
-                    ..
-                } if self.team_of(next) != own_team => {
-                    self.health_loss(self.team_of(next), 4 * multiplier as i32)
-                }
-                _ => 0,
-            };
-            let charges_needed = skill_cost(skill).saturating_sub(power) as usize;
-            let future_weight = [45, 42, 37, 29, 20, 11][charges_needed.min(5)];
-            best = best.max(value * future_weight / 100);
-        }
+                    SpiritSkillEffect::RecoverOwnTeam { amount } => {
+                        let available = self.health_change(own_team, amount as i32);
+                        if skill == SpiritSkill::Bloom && power == skill_cost(skill) {
+                            // 滿靈力木靈也能在遭受致命傷害時自動綻放。
+                            available.max(self.incoming_attack(owner).min(amount as i32) * 2)
+                        } else {
+                            available
+                        }
+                    }
+                    SpiritSkillEffect::DiscardSelectedCardAndIncreaseTurnDraw { amount } => {
+                        let (cards, unknown) = self.visible_hand(owner);
+                        cards
+                            .iter()
+                            .map(|&card| self.level(card))
+                            .chain((unknown > 0).then_some(super::position::UNKNOWN_CARD_VALUE))
+                            .min()
+                            .map_or(0, |cost| {
+                                let kept = (self.hand_size(owner) as usize).saturating_sub(2);
+                                self.extra_draw_value(owner, kept, amount as usize) - cost
+                            })
+                    }
+                    SpiritSkillEffect::IncreaseTurnDraw { amount } => self.extra_draw_value(
+                        owner,
+                        self.hand_size(owner).saturating_sub(1) as usize,
+                        amount as usize,
+                    ),
+                    SpiritSkillEffect::InterpretSelectedCardLevel => {
+                        let (cards, unknown) = self.visible_hand(owner);
+                        let lowest = cards.iter().map(|&card| self.level(card)).min();
+                        let desired_level = if skill == SpiritSkill::Glimmer { 3 } else { 5 };
+                        4 * lowest
+                            .or((unknown > 0).then_some(3))
+                            .map_or(0, |level| (desired_level - level).max(0))
+                    }
+                    SpiritSkillEffect::ProtectNextPlayerFromAttack => {
+                        -self.health_change(own_team, -self.incoming_attack(owner))
+                    }
+                    SpiritSkillEffect::SetOwnShield { amount } => {
+                        self.shield_value(owner, amount as i32)
+                            - self.shield_value(owner, self.shield(owner))
+                    }
+                    SpiritSkillEffect::InspectRandomNextPlayerHandCards { count }
+                        if self.team_of(next) != own_team =>
+                    {
+                        2 * (count as i32).min(self.visible_hand(next).1)
+                    }
+                    SpiritSkillEffect::DiscardNextPlayerDeckAndDamageByHighestLevel {
+                        multiplier,
+                        ..
+                    } if self.team_of(next) != own_team => {
+                        self.health_loss(self.team_of(next), 4 * multiplier as i32)
+                    }
+                    _ => 0,
+                };
+                (skill_cost(skill), value.max(0))
+            })
+            .collect::<Vec<_>>();
+        let has_three_power_skill = skill_values.iter().any(|&(cost, _)| cost == 3);
+        let ready_weight = SPIRIT_SKILL_WEIGHTS[0];
+        let best = skill_values
+            .iter()
+            .map(|&(cost, value)| {
+                let charges_needed = cost.saturating_sub(power) as usize;
+                let first_use = value * SPIRIT_SKILL_WEIGHTS[charges_needed.min(5)];
+                let remaining = power.saturating_sub(cost);
+                let second_use = if has_three_power_skill && remaining > 0 {
+                    // 靈力有剩才能保留精靈，下一回合仍付得起的技能折算成延後收益。
+                    skill_values
+                        .iter()
+                        .filter(|&&(cost, _)| cost <= remaining)
+                        .map(|&(_, value)| value)
+                        .max()
+                        .unwrap_or(0)
+                        * ready_weight
+                        * ready_weight
+                        / 100
+                } else {
+                    0
+                };
+                first_use + second_use
+            })
+            .max()
+            .unwrap_or(0);
+        let skill_reserve = (best + 50 * i32::from(has_three_power_skill)) / 100;
         let availability = if self.status_on(owner, LURE_SPIRIT_STATUS) {
             2
         } else {
             1
         };
-        (8 + 2 * power.min(6) as i32 + best) / availability
+        (8 + 2 * power.min(6) as i32 + skill_reserve) / availability
     }
 
     pub(super) fn spirit_power_change(&self, owner: &PlayerId, change: i32) -> i32 {
@@ -316,5 +357,72 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
                 self.spirit_reserve(self.player, spirit.spirit, spirit.power)
             });
         self.spirit_reserve(self.player, kind, power) - previous
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::computer_player::Decision;
+    use crate::domain::{
+        Element, FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameSetup, HERO_SCHOOLS_MODULE_ID, PlayerSpirit,
+        RuleModuleId, SPIRIT_MODULE_ID, STAR_MODULE_ID,
+    };
+    use crate::public_view::{Viewer, state_for};
+    use crate::rules::OfficialRules;
+
+    #[test]
+    fn three_power_skill_prices_the_next_skill_of_the_surviving_spirit() {
+        let player = PlayerId::new("p1");
+        let seats = GameSetup::two_player(player.clone(), PlayerId::new("p2"), 100);
+        let setup = OfficialRules::new()
+            .configure_game(
+                seats.players,
+                seats.turn_order,
+                [
+                    STAR_MODULE_ID,
+                    FIVE_DIRECTIONS_LEGEND_MODULE_ID,
+                    HERO_SCHOOLS_MODULE_ID,
+                    SPIRIT_MODULE_ID,
+                ]
+                .map(RuleModuleId::new)
+                .to_vec(),
+            )
+            .unwrap();
+        let mut state = GameState::from_setup(&setup);
+        let card = CardInstanceId::new(1);
+        *state.hand_mut(&player).unwrap() = vec![card];
+        for (kind, element) in [
+            (SpiritKind::Fire, Element::Fire),
+            (SpiritKind::Water, Element::Water),
+        ] {
+            let reserve = |power| {
+                let mut state = state.clone();
+                state.spirits.push(PlayerSpirit {
+                    player: player.clone(),
+                    spirit: kind,
+                    power,
+                });
+                let decision = Decision {
+                    player: player.clone(),
+                    view: state_for(&state, Viewer::Player(player.clone())),
+                    candidates: Vec::new(),
+                };
+                let scoring = Scoring::new(&decision, |_| (element, 1));
+                (
+                    scoring.spirit_reserve(&player, kind, power),
+                    scoring.spirit_power_change(&player, -3),
+                )
+            };
+            let (at_three, cost_at_three) = reserve(3);
+            let (at_four, cost_at_four) = reserve(4);
+            let (at_six, cost_at_six) = reserve(6);
+            assert_eq!(at_three + cost_at_three, 0);
+            assert_eq!(at_four + cost_at_four, reserve(1).0);
+            assert_eq!(at_six + cost_at_six, at_three);
+            assert!(cost_at_four > cost_at_three);
+            // 滿靈力再多三點的用途包含另一回合可用的技能，超過三點靈力的基本分。
+            assert!(at_six > at_three + 6, "{kind:?}");
+        }
     }
 }

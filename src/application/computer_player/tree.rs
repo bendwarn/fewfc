@@ -4,8 +4,8 @@ use super::{
     commands,
     knowledge::HandKnowledge,
     rollout::{SimulationRng, public_seed},
-    scoring::{DamageProgress, Scoring},
-    search::Plan,
+    scoring::{DamageProgress, position_scorer},
+    search::{Plan, is_fire_preparation},
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
 use crate::domain::{
@@ -161,7 +161,7 @@ pub(super) fn choose(
         .iter()
         .find(|seat| seat.id == decision.player)?
         .team;
-    let initial = scoring(state, decision, &memories[root], curve);
+    let initial = position_scorer(state, decision, &memories[root], curve, true);
     let mut search = Search {
         rules,
         player: &decision.player,
@@ -182,8 +182,14 @@ pub(super) fn choose(
             continue;
         };
         // 各根分支對照相同未知牌與亂數起點。
-        for (outcomes, (_, candidate)) in results.iter_mut().zip(&branches) {
-            if let Some(reward) = search.play(world.clone(), candidate, rng, memories.to_vec()) {
+        for (outcomes, (plan, candidate)) in results.iter_mut().zip(&branches) {
+            if let Some(reward) = search.play(
+                world.clone(),
+                candidate,
+                &plans[*plan],
+                rng,
+                memories.to_vec(),
+            ) {
                 outcomes[sample].update(reward);
             }
         }
@@ -206,7 +212,13 @@ pub(super) fn choose(
         };
         let mut rng = SimulationRng(seed.wrapping_add(sample as u64));
         if let Some(world) = belief.sample(&mut rng)
-            && let Some(reward) = search.play(world, branches[branch].1, rng, memories.to_vec())
+            && let Some(reward) = search.play(
+                world,
+                branches[branch].1,
+                &plans[branches[branch].0],
+                rng,
+                memories.to_vec(),
+            )
         {
             results[branch][sample].update(reward);
         }
@@ -272,14 +284,33 @@ impl Search<'_> {
         &mut self,
         mut state: GameState,
         first: &Candidate,
+        plan: &Plan,
         mut rng: SimulationRng,
         mut memories: Vec<HandKnowledge>,
     ) -> Option<i32> {
         let events = execute(self.rules, &state, first, &mut rng)?;
         observe(&mut state, &mut memories, events);
+        let mut budget = MAX_COMMANDS;
+        if plan.complete && plan.commands.iter().any(is_fire_preparation) {
+            // 火靈改牌與接續陣法一起評估。暗牌打斷時，從實際局面繼續搜尋。
+            for command in plan.commands.iter().skip(1) {
+                if state.pending_choice.is_some()
+                    || state.pending_randomness.is_some()
+                    || state.current_player() != Some(self.player)
+                    || matches!(state.status, GameStatus::Finished { .. })
+                {
+                    break;
+                }
+                let Ok(events) = self.rules.decide_command(&state, command.clone()) else {
+                    break;
+                };
+                observe(&mut state, &mut memories, events);
+                budget -= 1;
+            }
+        }
         let mut trace = Vec::new();
         let mut completed_next_action = false;
-        for _ in 0..MAX_COMMANDS {
+        for _ in 0..budget {
             if self.advance(&mut state, &mut memories, &mut rng).is_none()
                 || matches!(state.status, GameStatus::Finished { .. })
                 || (completed_next_action && state.pending_choice.is_none())
@@ -308,7 +339,7 @@ impl Search<'_> {
             let key = information_set(&state, &actor, &memories[seat])?;
             if !self.nodes.contains_key(&key) {
                 let decision = commands::decision_for_rollout(&state, &actor).ok()?;
-                let scoring = scoring(&state, &decision, &memories[seat], self.curve);
+                let scoring = position_scorer(&state, &decision, &memories[seat], self.curve, true);
                 let mut candidates = decision
                     .candidates
                     .iter()
@@ -432,7 +463,7 @@ fn information_set(
     serde_json::to_vec(&(actor, view, memory)).ok()
 }
 
-fn execute(
+pub(super) fn execute(
     rules: &OfficialRules,
     state: &GameState,
     candidate: &Candidate,
@@ -465,22 +496,6 @@ fn observe(state: &mut GameState, memories: &mut [HandKnowledge], events: Vec<Ga
     }
 }
 
-pub(super) fn scoring<'a>(
-    state: &'a GameState,
-    decision: &'a Decision,
-    knowledge: &'a HandKnowledge,
-    curve: HandCountCurve,
-) -> Scoring<'a, impl Fn(crate::domain::CardInstanceId) -> (crate::domain::Element, i32) + 'a> {
-    Scoring::new(decision, |card| {
-        let definition = state.card_def(card).expect("局面估分只使用可見牌面");
-        (definition.element, definition.level.value() as i32)
-    })
-    .with_state(state)
-    .with_knowledge(knowledge)
-    .with_hand_curve(curve)
-    .with_tactics()
-}
-
 fn position(
     state: &GameState,
     player: &PlayerId,
@@ -492,7 +507,7 @@ fn position(
         view: state_for(state, Viewer::Player(player.clone())),
         candidates: Vec::new(),
     };
-    scoring(state, &decision, knowledge, curve).position_value()
+    position_scorer(state, &decision, knowledge, curve, true).position_value()
 }
 
 #[cfg(test)]

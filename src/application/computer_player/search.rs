@@ -1,6 +1,6 @@
 use super::{
     Candidate, ComputerDecision, ComputerPolicy, Decision, HandCountCurve, commands,
-    knowledge::HandKnowledge, rollout, scoring::Scoring, tree,
+    knowledge::HandKnowledge, rollout, scoring::position_scorer, tree,
 };
 use crate::application::apply_event;
 use crate::domain::{
@@ -25,6 +25,16 @@ pub(super) struct Plan {
     pub complete: bool,
 }
 
+pub(super) fn is_fire_preparation(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::UseSpiritSkill {
+            skill: SpiritSkill::Glimmer | SpiritSkill::Splendor,
+            ..
+        }
+    )
+}
+
 pub(super) fn choose(
     state: &GameState,
     player: &PlayerId,
@@ -40,7 +50,7 @@ pub(super) fn choose(
     let knowledge = &memories[seat];
     let tactical = policy == ComputerPolicy::Lookahead;
     let decision = commands::decision_for_policy(state, player, false)?;
-    let depth = if state.phase == Phase::ActiveEffects {
+    let depth = if state.phase == Phase::ActiveEffects || decision.view.pending_choice.is_some() {
         EFFECT_DEPTH
     } else {
         0
@@ -121,28 +131,46 @@ fn plans(
     main_limit: usize,
     tactical: bool,
 ) -> Result<Vec<Plan>, String> {
-    let scoring = Scoring::new(decision, |card| {
-        let definition = state.card_def(card).expect("候選命令使用的牌面必須存在");
-        (definition.element, definition.level.value() as i32)
-    })
-    .with_state(state)
-    .with_knowledge(knowledge)
-    .with_hand_curve(curve);
-    let scoring = if tactical {
-        scoring.with_tactics()
-    } else {
-        scoring
-    };
+    let scoring = position_scorer(state, decision, knowledge, curve, tactical);
     let position = scoring.position_value();
+    let strategy = (depth == EFFECT_DEPTH)
+        .then(|| scoring.strategy(rules, state, rollout::public_seed(decision)))
+        .flatten();
     let mut candidates = decision
         .candidates
         .iter()
         .enumerate()
-        .map(|(index, candidate)| (scoring.candidate(candidate), index, candidate))
-        .collect::<Vec<_>>();
-    candidates.sort_unstable_by_key(|(score, index, _)| Reverse((*score, *index)));
+        .map(|(index, candidate)| {
+            if depth > 0
+                && is_fire_preparation(&candidate.command)
+                && let Some(events) = validate(rules, state, candidate)?
+                && let Some(projected) = project_effect(state, candidate, &events)
+            {
+                // 每個改牌選項先查看能接的主行動，再決定哪些值得深入搜尋。
+                let next = commands::decision_for_policy(&projected, &decision.player, false)?;
+                let next_plan = plans(rules, &projected, &next, knowledge, curve, 0, 1, tactical)?;
+                if let Some(plan) = next_plan.first() {
+                    return Ok((plan.estimate - position, index, candidate, None));
+                }
+            }
+            let projection = strategy
+                .as_ref()
+                .and_then(|strategy| strategy.evaluate(candidate));
+            let estimate = if candidate.role == Some(MainPhaseCommandRole::ActiveEffect) {
+                // 立即結果與專屬效果的後續潛力都能爭取一次接招搜尋。
+                projection.map_or_else(
+                    || scoring.candidate(candidate),
+                    |score| score.max(scoring.candidate(candidate)),
+                )
+            } else {
+                projection.unwrap_or_else(|| scoring.candidate(candidate))
+            };
+            Ok((estimate, index, candidate, projection))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    candidates.sort_unstable_by_key(|(score, index, _, _)| Reverse((*score, *index)));
     let mut selection = Vec::new();
-    for &(score, _, candidate) in &candidates {
+    for &(score, _, candidate, _) in &candidates {
         if candidate.role == Some(MainPhaseCommandRole::ActiveEffect) {
             continue;
         }
@@ -170,7 +198,7 @@ fn plans(
     } else {
         CHILD_BRANCHES_PER_KIND
     };
-    for (estimate, _, candidate) in candidates {
+    for (estimate, _, candidate, projected_score) in candidates {
         let Some(kind) = effect_kind(candidate) else {
             continue;
         };
@@ -230,19 +258,21 @@ fn plans(
                 }
             }
         } else {
-            // 未知抽牌、對手暗牌及待回答選擇都在此截斷，只採用公開效果的估值。
+            let immediate =
+                projected_score.unwrap_or_else(|| scoring.opaque_effect_value(candidate, estimate));
             Plan {
-                estimate: if matches!(
-                    candidate.command,
-                    Command::UseSpiritSkill {
-                        skill: SpiritSkill::EvilGaze,
-                        ..
-                    }
-                ) {
+                estimate: if projected_score.is_some()
+                    || matches!(
+                        candidate.command,
+                        Command::UseSpiritSkill {
+                            skill: SpiritSkill::EvilGaze,
+                            ..
+                        }
+                    ) {
                     selection.first().map_or(position, |plan| plan.estimate)
                 } else {
                     position
-                } + scoring.opaque_effect_value(candidate, estimate),
+                } + immediate,
                 commands: Vec::new(),
                 draw: None,
                 complete: false,

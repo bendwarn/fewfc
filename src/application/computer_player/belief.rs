@@ -1,9 +1,12 @@
 use super::{knowledge::HandKnowledge, rollout::SimulationRng};
 use crate::domain::{
     CardDefId, CardInstanceDef, CardInstanceId, CardOrigin, EffectiveCardLevel, FormationAreaState,
-    FormationInArea, GameState, PassiveTriggerTiming, PlayerId,
+    FormationInArea, GameState, PassiveTriggerTiming, PendingChoiceKind, PendingResolution,
+    PlayerId,
 };
-use crate::public_view::{PublicCardInterpretation, PublicCardRefs, PublicGameState};
+use crate::public_view::{
+    PublicCardInterpretation, PublicCardRefs, PublicGameState, PublicPendingChoice,
+};
 use crate::rules::{
     EffectPlan, FormationMatcher, OfficialRules, SubmittedCardFacts, base_formation_matcher,
     official_formation_registry,
@@ -44,10 +47,36 @@ impl Belief {
         knowledge: &HandKnowledge,
         rules: &OfficialRules,
     ) -> Option<Self> {
-        // 無法由座位所見重建的暫存流程交回短搜尋。絕不把它的真實暗牌帶入樣本。
-        if view.pending_choice.is_some()
-            || view.pending_randomness.is_some()
-            || state.pending_resolution.is_some()
+        // 只重建座位看得到選項，且延續時無需引用其他暫存暗牌的流程。
+        let inspected_hand = match (
+            view.pending_choice.as_ref(),
+            state.pending_resolution.as_ref(),
+        ) {
+            (None, None) => None,
+            (
+                Some(PublicPendingChoice::Visible { .. }),
+                Some(
+                    PendingResolution::SouthSpiritArrayElement { .. }
+                    | PendingResolution::MelodyPureFireTarget { .. }
+                    | PendingResolution::MelodySplitEarthFormation { .. }
+                    | PendingResolution::MelodyPlantEarthMelody { .. }
+                    | PendingResolution::MelodyCost { .. },
+                ),
+            ) => None,
+            (
+                Some(PublicPendingChoice::Visible {
+                    choice: PendingChoiceKind::Card { cards, .. },
+                    ..
+                }),
+                Some(PendingResolution::CentralSpiritArrayCard),
+            ) => {
+                let seat = view.turn_order.iter().position(|seat| seat == viewer)?;
+                let next = &view.turn_order[(seat + 1) % view.turn_order.len()];
+                Some((next, cards))
+            }
+            _ => return None,
+        };
+        if view.pending_randomness.is_some()
             || !state.turn_draw_pool.is_empty()
             || state.dragon_search_card.is_some()
             || view.card_interpretations.iter().any(|entry| match entry {
@@ -84,7 +113,13 @@ impl Belief {
             });
         }
         for hand in &view.hands {
-            let mut cards = refs(&hand.cards);
+            let mut cards = if let Some((_, cards)) =
+                inspected_hand.filter(|(target, _)| *target == &hand.player)
+            {
+                cards.iter().copied().map(Some).collect()
+            } else {
+                refs(&hand.cards)
+            };
             for (slot, card) in cards
                 .iter_mut()
                 .filter(|card| card.is_none())
@@ -119,6 +154,18 @@ impl Belief {
             .iter()
             .flat_map(|slot| slot.cards.iter().flatten().copied())
             .chain(view.discard.iter().copied())
+            // 正在結算的明置陣法已透過公開出牌事件展示，這些牌不在手牌或牌堆中。
+            .chain(
+                state
+                    .formation_areas
+                    .iter()
+                    .filter_map(|area| {
+                        let formation = area.formation.as_ref()?;
+                        matches!(formation.state, FormationAreaState::FaceUpResolving)
+                            .then_some(formation)
+                    })
+                    .flat_map(|formation| formation.cards.iter().copied()),
+            )
             .chain(
                 view.player_discards
                     .iter()
@@ -131,6 +178,11 @@ impl Belief {
                     .flat_map(|cover| refs(&cover.cards).into_iter().flatten()),
             )
             .collect::<BTreeSet<_>>();
+        if state.pouch_level_bonuses.iter().any(|bonus| {
+            bonus.player != *viewer && bonus.cards.iter().any(|card| !fixed.contains(card))
+        }) {
+            return None;
+        }
         let historical = state
             .last_formation_by_player
             .iter()

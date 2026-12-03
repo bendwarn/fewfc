@@ -1,7 +1,7 @@
 use super::{
     Candidate, Decision, HandCountCurve,
     knowledge::HandKnowledge,
-    scoring::{DamageProgress, Scoring, WIN_VALUE},
+    scoring::{DamageProgress, Scoring, WIN_VALUE, position_scorer},
     search::{Plan, quick_command},
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
@@ -167,13 +167,7 @@ pub(super) fn choose(
         None
     };
     let seed = public_seed(decision);
-    let scoring = Scoring::new(decision, |card| {
-        let definition = state.card_def(card).expect("抽牌樣本只使用可見牌面");
-        (definition.element, definition.level.value() as i32)
-    })
-    .with_state(state)
-    .with_knowledge(knowledge)
-    .with_hand_curve(curve);
+    let scoring = position_scorer(state, decision, knowledge, curve, false);
     let damage_progress = scoring.damage_progress();
     let sample = |index, sample_number| {
         let mut rng = SimulationRng(seed.wrapping_add(sample_number as u64));
@@ -450,16 +444,7 @@ fn position_value(
         view: state_for(state, Viewer::Player(player.clone())),
         candidates: Vec::new(),
     };
-    Some(
-        Scoring::new(&decision, |card| {
-            let definition = state.card_def(card).expect("局面估分只使用可見牌面");
-            (definition.element, definition.level.value() as i32)
-        })
-        .with_state(state)
-        .with_knowledge(knowledge)
-        .with_hand_curve(curve)
-        .position_value(),
-    )
+    Some(position_scorer(state, &decision, knowledge, curve, false).position_value())
 }
 
 pub(super) fn public_seed(decision: &Decision) -> u64 {

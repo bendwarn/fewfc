@@ -1,8 +1,8 @@
 use super::{Candidate, Decision, HandCountCurve, knowledge::HandKnowledge};
 use crate::domain::{
     CardInstanceId, ChainPouchDecision, ChoiceAnswer, Command, DamageTransform, Element,
-    FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PendingChoiceKind, PlayerId, STAR_MODULE_ID,
-    SecretStrategy, SecretStrategyDecision, SecretStrategyEnvironmentOperation,
+    FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PendingChoiceKind, PendingResolution, PlayerId,
+    STAR_MODULE_ID, SecretStrategy, SecretStrategyDecision, SecretStrategyEnvironmentOperation,
     SecretStrategyStarOperation, SpiritKind, StatusDuration, StatusOwner, TeamId,
 };
 use crate::public_view::{
@@ -22,6 +22,7 @@ use std::cell::OnceCell;
 mod combat;
 mod hand;
 mod position;
+mod strategy;
 
 pub(super) use combat::DamageProgress;
 
@@ -36,6 +37,27 @@ pub fn score(
     card_def: impl Fn(CardInstanceId) -> (Element, i32),
 ) -> i32 {
     Scoring::new(decision, card_def).candidate(candidate)
+}
+
+pub(super) fn position_scorer<'a>(
+    state: &'a GameState,
+    decision: &'a Decision,
+    knowledge: &'a HandKnowledge,
+    curve: HandCountCurve,
+    tactical: bool,
+) -> Scoring<'a, impl Fn(CardInstanceId) -> (Element, i32) + 'a> {
+    let scoring = Scoring::new(decision, |card| {
+        let definition = state.card_def(card).expect("局面估分只使用可見牌面");
+        (definition.element, definition.level.value() as i32)
+    })
+    .with_state(state)
+    .with_knowledge(knowledge)
+    .with_hand_curve(curve);
+    if tactical {
+        scoring.with_tactics()
+    } else {
+        scoring
+    }
 }
 
 pub(super) struct Scoring<'a, F> {
@@ -509,11 +531,43 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     ) -> i32 {
         use FormationEffect::*;
         match effect {
-            TotemAzureHorn
-            | TotemWhiteFang
-            | TotemVermilionFeather
-            | TotemBlackShell
-            | TotemYellowScales => 28,
+            TotemAzureHorn => {
+                self.totem_formation_hp(self.player, 15)
+                    + self.shield_change(self.player, self.shield(self.player), 15)
+                    + self.environment_value(Element::Wood)
+            }
+            TotemWhiteFang => {
+                self.totem_formation_hp(self.previous, -30) + self.environment_value(Element::Metal)
+            }
+            TotemVermilionFeather => {
+                hand::ELEMENTS
+                    .into_iter()
+                    .map(|element| self.south_spirit_array_attack(element))
+                    .max()
+                    .unwrap_or(0)
+                    + self.environment_value(Element::Fire)
+            }
+            TotemBlackShell => {
+                let kept = (self.hand_size(self.player) as usize).saturating_sub(cards.len());
+                self.extra_draw_value(self.player, kept, 1)
+                    + self.inspect_effect_value(self.next, usize::MAX)
+                    + self.disruption_value(self.next, 1)
+                    + self.environment_value(Element::Water)
+            }
+            TotemYellowScales => {
+                let (known, unknown) = self.visible_hand(self.next);
+                let transfer = known
+                    .iter()
+                    .map(|&card| self.hand_transfer_value(self.next, cards, card))
+                    .max()
+                    .unwrap_or(0);
+                let unknown_transfer = i32::from(unknown > 0)
+                    * position::UNKNOWN_CARD_VALUE
+                    * (1 - self.side(self.next));
+                self.inspect_effect_value(self.next, usize::MAX)
+                    + transfer.max(unknown_transfer)
+                    + self.environment_value(Element::Earth)
+            }
             DragonSearch | DrawCards => 2 * CARD_VALUE,
             CoverCounter => self.cover_value(formation),
             CopyPreviousTurnFormation => {
@@ -640,11 +694,14 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .map(|player| self.disruption_value(player, duration_turns as i32))
                 .sum(),
             GainDivineCalculationProtection => 30,
-            PoisonNextPlayer { duration_turns } => 12 * duration_turns as i32,
+            PoisonNextPlayer { duration_turns } => self.poison_added(self.next, duration_turns),
             DamageNextTeamAndPoisonNextPlayer {
                 damage,
                 duration_turns,
-            } => self.damage(damage as i32) + 12 * duration_turns as i32,
+            } => {
+                self.damage_to_player(self.next, damage as i32)
+                    + self.poison_added(self.next, duration_turns)
+            }
             WinIfNextTeamHpAtMost { hp_threshold } => {
                 if self.hp(self.opponent) <= hp_threshold as i32 {
                     WIN_VALUE
@@ -999,7 +1056,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         _ => 0,
                     }
                 }
-                Some(Reason::EarthRendingCard) => -self.level_sum(cards),
+                Some(Reason::CentralSpiritArrayCard) => cards
+                    .first()
+                    .map_or(0, |&card| self.hand_transfer_value(self.next, &[], card)),
+                Some(Reason::DragonSearchDeckCard | Reason::EchoRingingMetalDeckCard) => cards
+                    .first()
+                    .map_or(0, |&card| self.prepared_draw_value(card)),
+                Some(Reason::EarthRendingCard) => -self.hand_payment(cards),
                 _ => self.level_sum(cards),
             },
             ChoiceAnswer::Player { player } => {
@@ -1035,6 +1098,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 } else {
                     0
                 }
+            }
+            ChoiceAnswer::Environment { environment }
+                if matches!(reason, Some(Reason::SouthSpiritArrayElement)) =>
+            {
+                self.south_spirit_array_attack(*environment)
             }
             ChoiceAnswer::Environment { environment } => self.environment_value(*environment),
             ChoiceAnswer::Chain { decision } => {
@@ -1152,7 +1220,96 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         self.damage_to_team(self.opponent, amount)
     }
 
+    fn totem_formation_hp(&self, target: &PlayerId, delta: i32) -> i32 {
+        use crate::domain::hp::HpChangeRequest;
+        let team = self.team_of(target);
+        if self.state.is_some_and(|state| {
+            matches!(
+                crate::rules::base::formation_use::formation_hp_request(
+                    state,
+                    self.player,
+                    team,
+                    delta,
+                ),
+                HpChangeRequest::Prevented(_)
+            )
+        }) {
+            0
+        } else if delta > 0 {
+            self.side(target) * self.health_change(team, delta)
+        } else {
+            self.damage_to_team(team, -delta)
+        }
+    }
+
+    fn poison_added(&self, target: &PlayerId, turns: u32) -> i32 {
+        let ongoing = self
+            .view
+            .jianghu_states
+            .iter()
+            .find(|state| {
+                &state.owner == target && state.kind == crate::domain::JianghuStateKind::Poison
+            })
+            .map_or(0, |state| state.remaining_turns);
+        -self.side(target)
+            * (self.poison_pressure(target, ongoing + turns)
+                - self.poison_pressure(target, ongoing))
+    }
+
+    fn poison_pressure(&self, target: &PlayerId, turns: u32) -> i32 {
+        let poison_saint = self.view.professions.iter().any(|entry| {
+            &entry.player == self.previous_before(target)
+                && entry.profession.as_str() == crate::rules::jianghu::POISON_SAINT_ID
+        });
+        let damage = if poison_saint { 15 } else { 10 };
+        // 尚未結算的扣血折半計價。已扣的生命由局面差反映。
+        let team = self.team_of(target);
+        let total = (damage * u64::from(turns)).min(self.hp(team).max(0) as u64) as i32;
+        self.health_loss(team, total) / 2
+    }
+
+    fn south_spirit_array_attack(&self, element: Element) -> i32 {
+        let (points, checked_counter) = match self
+            .state
+            .and_then(|state| state.pending_resolution.as_ref())
+        {
+            Some(PendingResolution::SouthSpiritArrayElement {
+                damage_prevented: true,
+                ..
+            }) => return 0,
+            Some(PendingResolution::SouthSpiritArrayElement {
+                split_attack_damage,
+                ..
+            }) => (20, Some(*split_attack_damage)),
+            _ => (20, None),
+        };
+        self.attack_value_with_element(
+            points,
+            ActionAttackCategory::Elemental,
+            crate::rules::totem::SOUTH,
+            Some(element),
+            checked_counter,
+        )
+    }
+
     fn attack_value(&self, points: i32, category: ActionAttackCategory, formation: &str) -> i32 {
+        self.attack_value_with_element(
+            points,
+            category,
+            formation,
+            self.attack_element(formation),
+            None,
+        )
+    }
+
+    fn attack_value_with_element(
+        &self,
+        points: i32,
+        category: ActionAttackCategory,
+        formation: &str,
+        element: Option<Element>,
+        checked_counter: Option<bool>,
+    ) -> i32 {
         let protected = self.status_on(self.player, GOLDEN_CICADA_STATUS);
         if self.attack_prevented(self.player) {
             return 0;
@@ -1166,7 +1323,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             shield = (shield - 20).max(0);
             points = 80;
         }
-        if let Some(element) = self.attack_element(formation) {
+        if let Some(element) = element {
             let previous_element = self
                 .view
                 .previous_turn_formation
@@ -1195,6 +1352,9 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 !ignores_totem && shield == 0 && matches_totem(self.previous),
             );
             points = breakdown.final_amount;
+            if checked_counter == Some(true) {
+                points = (points + 1) / 2;
+            }
             if breakdown.damage_transform == DamageTransform::HealTarget {
                 let team = self.team_of(self.previous);
                 return self.side(self.previous) * self.health_change(team, points);
@@ -1210,7 +1370,8 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             return self.shield_change(self.previous, shield, (shield - shield_damage).max(0));
         }
         // 暗置咒符的身分不可用來估分。若有可能遭反制，折減未受保護的攻擊收益。
-        if !protected
+        if checked_counter.is_none()
+            && !protected
             && crate::rules::sacred_beast_element(formation).is_none()
             && self.view.covered_passives.iter().any(|passive| {
                 &passive.owner == self.previous

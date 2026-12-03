@@ -397,6 +397,51 @@ fn computer_saves_spirit_power_until_flying_blade_can_finish_through_a_shield() 
 }
 
 #[test]
+fn computer_ranks_fire_interpretations_by_the_attack_they_enable() {
+    let p1 = PlayerId::new("p1");
+    let p2 = PlayerId::new("p2");
+    for (target_hp, skill, level, remaining) in [
+        (36, SpiritSkill::Glimmer, 3, 4),
+        (42, SpiritSkill::Splendor, 5, 2),
+    ] {
+        let mut state = spirit_state();
+        let fire = [2, 4, 5].map(|level| card(&state, Element::Fire, level));
+        let water = card(&state, Element::Water, 1);
+        *state.hand_mut(&p1).unwrap() = fire.to_vec();
+        *state.hand_mut(&p2).unwrap() = vec![water];
+        state.exposed_foreign_cards.push(water);
+        state.deck = state
+            .card_instances
+            .iter()
+            .map(|card| card.instance)
+            .filter(|card| !fire.contains(card) && *card != water)
+            .collect();
+        state.turn_number = 3;
+        state.hp[1].hp = target_hp;
+        state.spirits.push(PlayerSpirit {
+            player: p1.clone(),
+            spirit: SpiritKind::Fire,
+            power: 5,
+        });
+
+        let choose = fewfc::application::computer_player::choose_command;
+        let command = choose(&state, &p1).unwrap();
+        assert_eq!(
+            command,
+            skill_command(&p1, skill, Some(fire[0]), Some(level))
+        );
+        let events = handle_command(&state, command).unwrap();
+        apply_all(&mut state, &events);
+        assert_eq!(state.spirit_for(&p1).unwrap().power, remaining);
+        let attack = choose(&state, &p1).unwrap();
+        let events = handle_command(&state, attack).unwrap();
+        apply_all(&mut state, &events);
+        assert!(matches!(state.status, GameStatus::Finished { conclusion }
+            if conclusion.outcome == GameOutcome::Winner(state.hp[0].team.clone())));
+    }
+}
+
+#[test]
 fn water_skills_move_cards_and_add_turn_draw_bonus() {
     let p1 = PlayerId::new("p1");
     let selected = CardInstanceId::new(55);

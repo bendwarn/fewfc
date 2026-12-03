@@ -4,7 +4,7 @@ use crate::domain::{
 };
 use crate::rules::base::attack_resolution::elemental_attack_point_breakdown;
 
-const ELEMENTS: [Element; 5] = [
+pub(super) const ELEMENTS: [Element; 5] = [
     Element::Wood,
     Element::Fire,
     Element::Earth,
@@ -253,6 +253,24 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .filter(|card| !cards.contains(card))
             .collect::<Vec<_>>();
         self.hand_value(self.player, &held) - self.hand_value(self.player, &kept)
+    }
+
+    pub(super) fn prepared_draw_value(&self, card: CardInstanceId) -> i32 {
+        if self.status_on(self.player, "CannotDraw") {
+            return 0;
+        }
+        let (mut hand, _) = self.visible_hand(self.player);
+        let before = self.hand_value(self.player, &hand);
+        let draw_now = self.state.is_none_or(|state| hand.len() < state.hand_limit);
+        hand.push(card);
+        let improvement =
+            (self.hand_value(self.player, &hand) - before - UNKNOWN_CARD_VALUE).max(0);
+        // 牌堆頂只改善下一抽的牌質，未抽到前仍不能使用這張牌。
+        if draw_now {
+            improvement
+        } else {
+            improvement / 2
+        }
     }
 
     pub(super) fn hand_transfer_value(
