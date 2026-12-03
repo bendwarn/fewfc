@@ -3958,8 +3958,16 @@ fn decision_event_summary(
         ) => Some(String::new()),
         (
             PlayerDecisionKind::ChangeProfession,
-            PublicGameEvent::Public(GameEvent::ProfessionChanged { .. }),
-        ) => Some(String::new()),
+            PublicGameEvent::Public(GameEvent::ProfessionChanged { card_moves, .. }),
+        ) => Some(if card_moves.is_empty() {
+            String::new()
+        } else {
+            let cards = card_moves
+                .iter()
+                .map(|movement| movement.card)
+                .collect::<Vec<_>>();
+            format!("使用 {}。", cards_summary(&cards, labels))
+        }),
         (
             PlayerDecisionKind::ActivateProfessionAbility,
             PublicGameEvent::Public(GameEvent::ProfessionAbilityActivated {
@@ -5569,9 +5577,10 @@ fn game_event_presentation_with_vocabulary(
                 secret_strategy_name(*strategy)
             ),
         ),
-        GameEvent::PouchConsumed { .. } => {
-            ("錦囊捨棄".to_string(), "秘計來源牌已捨棄。".to_string())
-        }
+        GameEvent::PouchConsumed { card, .. } => (
+            "錦囊捨棄".to_string(),
+            format!("捨棄了 {}。", card_summary(card, labels)),
+        ),
         GameEvent::PouchLevelBonusGranted { bonus } => (
             "秘計‧偷梁".to_string(),
             format!("{} 的既有手牌等級提升。", bonus.player.as_str()),
@@ -8640,11 +8649,66 @@ mod tests {
     }
 
     #[test]
+    fn battle_record_lists_cards_used_for_profession_change() {
+        let rules = OfficialRules::new();
+        let base = fixture_setup(&rules, None).unwrap();
+        let setup = rules
+            .configure_game(
+                base.players,
+                base.turn_order,
+                vec![RuleModuleId::new(crate::domain::HERO_SCHOOLS_MODULE_ID)],
+            )
+            .unwrap();
+        let labels = rules.card_labels(&setup).unwrap();
+        let mut deck_order = rules.official_deck_order(&setup).unwrap();
+        let cards = ["金 1", "金 2"].map(|label| {
+            let index = deck_order
+                .iter()
+                .position(|card| labels.get(card).is_some_and(|name| name == label))
+                .unwrap();
+            deck_order.remove(index)
+        });
+        let mut record =
+            GameRecord::start(setup.clone(), cards.into_iter().chain(deck_order).collect())
+                .unwrap();
+        advance_to_interactive_decision(&mut record).unwrap();
+        record
+            .handle(Command::ChangeProfession {
+                player: setup.turn_order[0].clone(),
+                profession: ProfessionId::new(crate::rules::hero::WARRIOR_ID),
+                cards: cards.to_vec(),
+            })
+            .unwrap();
+
+        let response = response_for(
+            &record,
+            Viewer::Observer,
+            &labels,
+            &card_facts_for_setup(&setup),
+            &rules.formation_names(&setup).unwrap(),
+            None,
+        )
+        .unwrap();
+        let entry = response.battle_record.turns[0]
+            .entries
+            .iter()
+            .find(|entry| entry.title == "由「無職業」轉職為「戰士」")
+            .unwrap();
+        assert_eq!(entry.summary.as_deref(), Some("使用 金 1、金 2。"));
+    }
+
+    #[test]
     fn battle_record_choice_titles_keep_chain_and_earth_rending_decisions_distinct() {
         let rules = OfficialRules::new();
         let setup = fixture_setup(&rules, None).unwrap();
         let actor = setup.players[0].id.clone();
         let target = setup.players[1].id.clone();
+        let pouch_card = CardInstanceId::new(7);
+        let source_card = CardInstanceId::new(8);
+        let labels = HashMap::from([
+            (pouch_card, "土 2".to_string()),
+            (source_card, "金 1".to_string()),
+        ]);
         let state = GameState::from_setup(&setup);
         let feed = PublicDecisionFeed {
             decisions: vec![
@@ -8656,23 +8720,34 @@ mod tests {
                         player: actor.clone(),
                         choice_id: ChoiceId::new(1),
                         answer: ChoiceAnswer::Chain {
-                            decision: crate::domain::ChainPouchDecision::PlaceOnly {
+                            decision: crate::domain::ChainPouchDecision::PlaceAndTrigger {
                                 pouch_owner: target.clone(),
-                                pouch_card: CardInstanceId::new(7),
+                                pouch_card,
+                                decision: SecretStrategyDecision::NoInput {
+                                    source_card,
+                                    strategy: SecretStrategy::GoldenCicada,
+                                },
                             },
                         },
                     }),
                     events: vec![
                         PublicGameEvent::PouchPlaced {
                             owner: target.clone(),
-                            card: Some(CardInstanceId::new(7)),
+                            card: Some(pouch_card),
                         },
                         PublicGameEvent::Public(GameEvent::PouchRevealed {
                             player: actor.clone(),
-                            owner: Some(target.clone()),
-                            card: CardInstanceId::new(7),
-                            strategy: crate::domain::SecretStrategy::GoldenCicada,
+                            owner: None,
+                            card: source_card,
+                            strategy: SecretStrategy::GoldenCicada,
                         }),
+                        crate::public_view::event_for(
+                            &GameEvent::PouchConsumed {
+                                owner: None,
+                                card: source_card,
+                            },
+                            Viewer::Observer,
+                        ),
                     ],
                 },
                 PublicDecision {
@@ -8698,7 +8773,7 @@ mod tests {
             feed.clone(),
             &state,
             Some(setup.players[0].id.clone()),
-            &HashMap::from([(CardInstanceId::new(7), "土 2".to_string())]),
+            &labels,
             &HashMap::new(),
             &PlayerVocabulary::all_official(),
         );
@@ -8707,17 +8782,15 @@ mod tests {
         assert_eq!(record.turns[0].entries[1].title, "bob選擇火行環境");
         assert_eq!(record.turns[0].entries[1].summary, None);
         assert_eq!(record.turns[0].entries.len(), 2);
-        assert!(
-            record.turns[0].entries[0]
-                .summary
-                .as_deref()
-                .is_some_and(|text| text.contains("觸發「金蟬」"))
+        assert_eq!(
+            record.turns[0].entries[0].summary.as_deref(),
+            Some("觸發「金蟬」。 捨棄了 金 1。")
         );
         let target_view = battle_record_for(
             feed,
             &state,
             Some(target.clone()),
-            &HashMap::from([(CardInstanceId::new(7), "土 2".to_string())]),
+            &labels,
             &HashMap::new(),
             &PlayerVocabulary::all_official(),
         );
