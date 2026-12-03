@@ -4,7 +4,7 @@ use super::{
     commands,
     knowledge::HandKnowledge,
     rollout::{SimulationRng, public_seed},
-    scoring::Scoring,
+    scoring::{DamageProgress, Scoring},
     search::Plan,
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
@@ -13,7 +13,9 @@ use crate::domain::{
     TrustedRandomnessAnswer,
 };
 use crate::public_view::{PublicCardRefs, Viewer, state_for};
-use crate::rules::{MainPhaseCommandRole, OfficialRules};
+use crate::rules::{
+    ActionAttackCategory, ImmediateEffect, MainPhaseCommandRole, OfficialRules, RuleConsequence,
+};
 use std::collections::HashMap;
 
 const ROOT_WIDTH: usize = 4;
@@ -83,6 +85,7 @@ struct Search<'a> {
     curve: HandCountCurve,
     first_turn: u64,
     initial: i32,
+    damage_progress: DamageProgress<'a>,
     nodes: HashMap<InformationSet, Node>,
 }
 
@@ -158,14 +161,15 @@ pub(super) fn choose(
         .iter()
         .find(|seat| seat.id == decision.player)?
         .team;
-    let initial = position(state, &decision.player, &memories[root], curve);
+    let initial = scoring(state, decision, &memories[root], curve);
     let mut search = Search {
         rules,
         player: &decision.player,
         team,
         curve,
         first_turn: state.turn_number,
-        initial,
+        initial: initial.position_value(),
+        damage_progress: initial.damage_progress(),
         nodes: HashMap::new(),
     };
     let mut results = (0..branches.len())
@@ -207,17 +211,47 @@ pub(super) fn choose(
             results[branch][sample].update(reward);
         }
     }
+    let previous = &state.turn_order[(root + state.turn_order.len() - 1) % state.turn_order.len()];
+    let attacks_shield = state.shield(previous).is_some_and(|shield| shield > 0)
+        && branches[0].1.consequences.iter().any(|consequence| {
+            matches!(
+                consequence,
+                RuleConsequence::ImmediateEffect {
+                    effect: ImmediateEffect::Attack {
+                        category: ActionAttackCategory::Physical | ActionAttackCategory::Elemental,
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
     let (best, gain) = (1..results.len())
         .filter_map(|branch| {
             let mut delta = 0.0;
             let mut paired = 0;
+            let mut all_improved = true;
             for (base, other) in results[0].iter().zip(&results[branch]) {
                 if base.visits > 0 && other.visits > 0 {
-                    delta += other.average() - base.average();
+                    let difference = other.average() - base.average();
+                    delta += difference;
                     paired += 1;
+                    all_improved &= difference > 0.0;
                 }
             }
-            (paired > 0).then(|| (branch, delta / f64::from(paired)))
+            // 同一單張攻擊打在防護罩上時，樣本必須一致支持才值得換掉較珍貴的牌。
+            if !all_improved
+                && attacks_shield
+                && matches!((&branches[0].1.command, &branches[branch].1.command),
+                    (Command::PerformFormation { formation_id: first, cards: a, .. },
+                     Command::PerformFormation { formation_id: other, cards: b, .. })
+                        if first == other && a.len() == 1 && b.len() == 1)
+            {
+                return None;
+            }
+            // 保留一份局面估值作為對照，避免單一樣本的小幅差距蓋過已知牌面的代價。
+            let margin = plans[branches[branch].0].estimate - plans[branches[0].0].estimate;
+            let prior = margin.clamp(-WIN / 2, WIN / 2);
+            (paired > 0).then(|| (branch, (delta + f64::from(prior)) / f64::from(paired + 1)))
         })
         .filter(|&(_, gain)| gain > 4.0)
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -336,8 +370,9 @@ impl Search<'_> {
                 GameOutcome::Winner(_) => -WIN,
                 GameOutcome::Draw => 0,
             },
-            _ => (position(&state, self.player, &memories[root], self.curve) - self.initial)
-                .clamp(-WIN / 2, WIN / 2),
+            _ => (position(&state, self.player, &memories[root], self.curve) - self.initial
+                + self.damage_progress.score(&state))
+            .clamp(-WIN / 2, WIN / 2),
         };
         for (key, branch) in trace {
             self.nodes.get_mut(&key)?.edges[branch].update(reward);

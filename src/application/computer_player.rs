@@ -11,7 +11,7 @@ mod tree;
 pub use commands::{Candidate, Decision, decision_for};
 pub use scoring::score;
 
-/// 手牌張數的估值曲線，零張和五張的分數固定供對照。
+/// 未知手牌張數的估值曲線，已見牌面依實際內容計分。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HandCountCurve {
     #[default]
@@ -24,8 +24,8 @@ impl HandCountCurve {
     fn adjustment(self, count: usize) -> i32 {
         let table = match self {
             Self::Linear => return 0,
-            Self::DiminishingReturns => [0, 4, 6, 6, 4, 0],
-            Self::IncreasingReturns => [0, -4, -6, -6, -4, 0],
+            Self::DiminishingReturns => [0, 2, 3, 3, 2, 0],
+            Self::IncreasingReturns => [0, -2, -3, -3, -2, 0],
         };
         table[count.min(5)]
     }

@@ -540,7 +540,7 @@ pub(crate) fn player_facing_effect(skill: SpiritSkill) -> SpiritSkillEffect {
     }
 }
 
-fn skills_for(spirit: SpiritKind) -> Vec<SpiritSkill> {
+pub(crate) fn skills_for(spirit: SpiritKind) -> Vec<SpiritSkill> {
     match spirit {
         SpiritKind::Metal => vec![SpiritSkill::FlyingBlade, SpiritSkill::SwordRain],
         SpiritKind::Wood => vec![SpiritSkill::Fragrance, SpiritSkill::Bloom],

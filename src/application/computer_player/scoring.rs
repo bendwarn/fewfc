@@ -1,9 +1,9 @@
 use super::{Candidate, Decision, HandCountCurve, knowledge::HandKnowledge};
 use crate::domain::{
     CardInstanceId, ChainPouchDecision, ChoiceAnswer, Command, DamageTransform, Element,
-    FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PlayerId, STAR_MODULE_ID, SecretStrategy,
-    SecretStrategyDecision, SecretStrategyEnvironmentOperation, SecretStrategyStarOperation,
-    SpiritKind, StatusDuration, StatusOwner, TeamId,
+    FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PendingChoiceKind, PlayerId, STAR_MODULE_ID,
+    SecretStrategy, SecretStrategyDecision, SecretStrategyEnvironmentOperation,
+    SecretStrategyStarOperation, SpiritKind, StatusDuration, StatusOwner, TeamId,
 };
 use crate::public_view::{
     PublicCardRefs, PublicGameState, PublicPendingChoice, PublicPendingChoicePresentation,
@@ -19,7 +19,11 @@ use crate::rules::{
 };
 use std::cell::OnceCell;
 
+mod combat;
+mod hand;
 mod position;
+
+pub(super) use combat::DamageProgress;
 
 pub(super) const WIN_VALUE: i32 = 10_000;
 const CARD_VALUE: i32 = 8;
@@ -47,6 +51,7 @@ pub(super) struct Scoring<'a, F> {
     tactical: bool,
     card_def: F,
     formations: OnceCell<FormationRegistry>,
+    incoming_attacks: OnceCell<Vec<i32>>,
 }
 
 impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
@@ -85,6 +90,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             tactical: false,
             card_def,
             formations: OnceCell::new(),
+            incoming_attacks: OnceCell::new(),
         }
     }
 
@@ -108,10 +114,6 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         self
     }
 
-    pub(super) fn hand_count_adjustment(&self, before: usize, after: usize) -> i32 {
-        self.hand_curve.delta(before, after)
-    }
-
     pub(super) fn ally_team(&self, team: &TeamId) -> bool {
         team == self.team
     }
@@ -130,61 +132,18 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .get(player)
                 .copied()
                 .unwrap_or(0);
-            let room = state.hand_limit.saturating_sub(state.base_draw);
-            let card_value = CARD_VALUE + 2 * i32::from(hand_size <= 2);
-            scheduled.min(room) as i32 * card_value
+            self.extra_draw_value(player, hand_size, scheduled)
         })
-    }
-
-    pub(super) fn drawn_card_value(&self, card: CardInstanceId) -> (i32, i32) {
-        let retained = self.card_cost(&[card]);
-        let charge = self
-            .state
-            .and_then(|state| {
-                state.spirit_for(self.player).map(|spirit| {
-                    if spirit.power < 6
-                        && !crate::rules::pouch::spirit_is_suppressed(state, self.player)
-                        && crate::rules::spirit::turn_discard_charges(state, spirit.spirit, card)
-                    {
-                        Self::spirit_reserve(spirit.power + 1) - Self::spirit_reserve(spirit.power)
-                    } else {
-                        0
-                    }
-                })
-            })
-            .unwrap_or(0);
-        (retained, charge - retained)
     }
 
     pub(super) fn opaque_effect_value(&self, candidate: &Candidate, estimate: i32) -> i32 {
         let retained = match &candidate.command {
-            Command::UseSpiritSkill { skill, .. } => self
-                .view
-                .spirits
-                .iter()
-                .find(|spirit| &spirit.player == self.player)
-                .map_or(0, |spirit| {
-                    let cost = crate::rules::spirit::skill_cost(*skill);
-                    Self::spirit_reserve(spirit.power)
-                        - Self::spirit_reserve(spirit.power.saturating_sub(cost))
-                        - 2 * cost as i32
-                }),
             Command::TriggerSecretStrategy { decision, .. } => {
                 self.pouch_reserve(decision.source_card()) - CARD_VALUE
             }
             _ => 0,
         };
         estimate - retained
-    }
-
-    // 靈力越接近高階靈技，留到下一回合的價值越高。
-    fn spirit_reserve(power: u32) -> i32 {
-        let power = power.min(6) as i32;
-        if power == 0 {
-            0
-        } else {
-            14 + 3 * power + 2 * power * power
-        }
     }
 
     fn pouch_reserve(&self, card: CardInstanceId) -> i32 {
@@ -288,6 +247,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         {
             return 0;
         }
+        let shield = self.shield(owner);
+        let prevented = if shield == 0 {
+            self.shield_value(owner, 1)
+        } else {
+            let after = (shield - self.incoming_attack(owner)).max(0);
+            self.shield_value(owner, shield) - self.shield_value(owner, after)
+        };
         match formation {
             Some("empty-city") => {
                 let revealed = owner != self.player
@@ -306,14 +272,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 if revealed {
                     return 0;
                 }
-                if self.tactical {
-                    // 留牌後是否真的改變下家的回應，交由不同蓋牌樣本上的對手選擇。
-                    return 2 * i32::from(self.shield(owner) == 0 && hand >= 2);
-                }
-                2 * hand.min(4) + 2 * i32::from(self.hp(self.team) <= 20)
+                // 空城只可能改變對手的選擇，真正反制可以避免更多損失。
+                prevented / 3
             }
-            Some(_) => 22,
-            None => 12,
+            Some(_) => prevented,
+            None => prevented / 2,
         }
     }
 
@@ -382,12 +345,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn damage_to_player(&self, player: &PlayerId, amount: i32) -> i32 {
-        if self.ally(player) {
-            -3 * amount.min(self.hp(self.team))
-                - WIN_VALUE * i32::from(amount >= self.hp(self.team))
-        } else {
-            self.damage(amount)
-        }
+        self.damage_to_team(self.team_of(player), amount)
     }
 
     pub(super) fn candidate(&self, candidate: &Candidate) -> i32 {
@@ -490,7 +448,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         self.attack_value(points, *category, formation)
                     }
                     ImmediateEffect::ResolveFormationEffect { effect } => {
-                        self.formation_value(*effect, cards, formation)
+                        self.formation_value(*effect, cards, formation, &candidate.command)
                     }
                     ImmediateEffect::ActivateProfessionAbility { effect } => {
                         self.profession_ability_value(*effect, cards)
@@ -511,9 +469,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 },
                 RuleConsequence::Cost { cost, .. } => match cost {
                     ActionCost::DiscardSelectedCards => -self.hand_payment(cards),
-                    ActionCost::SpendSpiritPower { amount } => -(*amount as i32) * 2,
-                    ActionCost::LoseHp { amount } if self.hp(self.team) <= *amount => -WIN_VALUE,
-                    ActionCost::LoseHp { amount } => -3 * amount,
+                    ActionCost::SpendSpiritPower { amount } => {
+                        self.spirit_power_change(self.player, -(*amount as i32))
+                    }
+                    ActionCost::LoseHp { amount } => self.damage_to_team(self.team, *amount),
                     // 選用棄牌與它換到的迴響在延遲收益一起估值。
                     ActionCost::OptionalDiscardByPrintedElement { .. } => 0,
                     ActionCost::ConsumePouch => -CARD_VALUE,
@@ -546,6 +505,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         effect: FormationEffect,
         cards: &[CardInstanceId],
         formation: &str,
+        command: &Command,
     ) -> i32 {
         use FormationEffect::*;
         match effect {
@@ -566,32 +526,83 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     })
             }
             PerformResidualAndSelectedResonance => 25,
-            RecoverHp => self.recovery(self.level_sum(cards)),
+            RecoverHp => {
+                let level = self.effective_level_sum(cards);
+                let amount = match formation {
+                    "generating-formation" => 3 * level,
+                    "return-to-origin" => 4 * level,
+                    crate::rules::dark::DARK_RETURN_TO_ORIGIN => 6 * level,
+                    crate::rules::confluence::FOREST_RESONANCE => 20,
+                    "reincarnation" => match command {
+                        Command::PerformFormation {
+                            declared_targets, ..
+                        } => declared_targets
+                            .iter()
+                            .find_map(|target| match target {
+                                crate::domain::TargetDecl::FormationRole { role, card }
+                                    if role == "standalone-wood" =>
+                                {
+                                    Some(25 * self.effective_level_sum(&[*card]))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(0),
+                        _ => 0,
+                    },
+                    _ => level,
+                };
+                self.recovery(amount)
+            }
             ReturnTeamHp => self.recovery(20),
-            ReduceShield => self.shield(self.previous).min(20),
+            ReduceShield if formation == crate::rules::confluence::VOID_BARRIER => {
+                let shields = self.view.shields.iter().filter(|shield| shield.value > 0);
+                let reduction = shields
+                    .clone()
+                    .map(|shield| {
+                        self.shield_change(&shield.player, shield.value, (shield.value - 20).max(0))
+                    })
+                    .sum::<i32>();
+                reduction + self.damage_for_each_team(20, |player| self.shield(player) > 0)
+            }
+            ReduceShield => {
+                let shield = self.shield(self.next);
+                self.shield_change(
+                    self.next,
+                    shield,
+                    (shield - 3 * self.effective_level_sum(cards)).max(0),
+                )
+            }
             InspectHand => self.inspection_formation_value(formation),
             CreateShield => {
-                let shield = self.shield(self.player);
-                let gain = (4 * self.level_sum(cards) - shield).max(0);
-                gain + if self.tactical && shield == 0 && gain > 0 {
-                    2 * (self.incoming_pressure() - self.hp(self.team) + 6).clamp(0, 14)
+                let level = self.effective_level_sum(cards);
+                let after = match formation {
+                    "purple-light-shield" => 5 * level,
+                    crate::rules::dark::DARK_BARRIER => 6 * level,
+                    crate::rules::confluence::EARTH_RESONANCE => 15,
+                    _ => 4 * level,
+                };
+                self.shield_change(self.player, self.shield(self.player), after)
+            }
+            SwapTeamHp => {
+                let difference = self.hp(self.opponent) - self.hp(self.team);
+                if difference >= 0 {
+                    self.health_change(self.team, difference)
+                        + self.health_loss(self.opponent, difference)
                 } else {
-                    0
+                    -self.health_loss(self.team, -difference)
+                        - self.health_change(self.opponent, -difference)
                 }
             }
-            SwapTeamHp => 3 * (self.hp(self.opponent) - self.hp(self.team)),
-            SummonSpirit => {
-                if self
-                    .view
-                    .spirits
-                    .iter()
-                    .any(|spirit| &spirit.player == self.player)
-                {
-                    12
-                } else {
-                    32
+            SummonSpirit => match formation {
+                crate::rules::dark::EVIL_SPIRIT_SUMMONING => {
+                    self.summon_or_charge_value(SpiritKind::Evil)
                 }
-            }
+                crate::rules::dark::DEATH_SPIRIT_SUMMONING => {
+                    self.summon_or_charge_value(SpiritKind::Death)
+                }
+                _ => crate::rules::spirit::summoning_formation_spirit(formation)
+                    .map_or(0, |kind| self.summon_value(kind)),
+            },
             ClearEnvironment => -self.environment_balance(self.view.environment),
             DamagePreviousTeamByLevelSumTimes { multiplier } => {
                 self.damage(self.level_sum(cards) * multiplier as i32)
@@ -601,13 +612,21 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 self.damage_to_player(self.next, damage as i32)
                     + self.inspect_effect_value(self.next, usize::MAX)
                     + if self.hand_size(self.next) > 0 {
-                        let own =
-                            (self.hand_size(self.player) as usize).saturating_sub(cards.len());
-                        let target = self.hand_size(self.next) as usize;
-                        let target_sign = if self.ally(self.next) { 1 } else { -1 };
-                        CARD_VALUE * if self.ally(self.next) { 0 } else { 2 }
-                            + self.hand_curve.delta(own, own + 1)
-                            + target_sign * self.hand_curve.delta(target, target - 1)
+                        let (known, unknown) = self.visible_hand(self.next);
+                        if unknown == 0 {
+                            known
+                                .into_iter()
+                                .max_by_key(|&card| self.level(card))
+                                .map_or(0, |card| self.hand_transfer_value(self.next, cards, card))
+                        } else {
+                            (if self.ally(self.next) {
+                                0
+                            } else {
+                                2 * position::UNKNOWN_CARD_VALUE
+                            }) + self.unknown_hand_value(known.len(), unknown as usize)
+                                - self.unknown_hand_value(known.len(), unknown as usize - 1)
+                                - position::UNKNOWN_CARD_VALUE
+                        }
                     } else {
                         0
                     }
@@ -655,11 +674,18 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             ResolveMelodyMainEffect => self.melody_value(formation),
             BeginChainChoice => 26,
             ShatterSpirits => {
-                16 * self
+                self.damage_for_each_team(20, |player| {
+                    self.view
+                        .spirits
+                        .iter()
+                        .any(|spirit| &spirit.player == player)
+                }) + self
                     .view
                     .spirits
                     .iter()
-                    .map(|spirit| if self.ally(&spirit.player) { -1 } else { 1 })
+                    .map(|spirit| {
+                        self.side(&spirit.player) * self.spirit_power_change(&spirit.player, -2)
+                    })
                     .sum::<i32>()
             }
             BreakStars => 12 * (self.star_count(self.opponent) - self.star_count(self.team)),
@@ -667,7 +693,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 if self.hp(self.team) <= 15 {
                     -WIN_VALUE
                 } else {
-                    self.damage(15) - 45
+                    self.damage(15) + self.damage_to_team(self.team, 15)
                 }
             }
             ApplyGaleRain => 10,
@@ -676,11 +702,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .shields
                 .iter()
                 .map(|shield| {
-                    if self.ally(&shield.player) {
-                        -shield.value.min(20)
-                    } else {
-                        shield.value.min(20)
-                    }
+                    self.shield_change(&shield.player, shield.value, (shield.value - 20).max(0))
                 })
                 .sum(),
             // 泥石轟流的八十點已在 attack_value 使用更新後的防護罩估算。
@@ -700,7 +722,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             DamagePreviousTeamByCardLevelTimes { multiplier } => {
                 self.damage(self.level_sum(cards) * multiplier as i32)
             }
-            IncreaseTurnDraw { amount } => CARD_VALUE * amount as i32,
+            IncreaseTurnDraw { amount } => self.extra_draw_value(
+                self.player,
+                self.hand_size(self.player) as usize,
+                amount as usize,
+            ),
             DrawThreeThenChooseOne | DrawTwoThenReturnOne | RevealDeckTopAndChooseDiscard => {
                 CARD_VALUE + 6
             }
@@ -719,9 +745,16 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         match effect {
             DamagePreviousTeam { amount } => self.damage(amount as i32),
             RecoverOwnTeam { amount } => self.recovery(amount as i32),
-            DiscardSelectedCardAndIncreaseTurnDraw { amount } | IncreaseTurnDraw { amount } => {
-                CARD_VALUE * amount as i32
-            }
+            DiscardSelectedCardAndIncreaseTurnDraw { amount } => self.extra_draw_value(
+                self.player,
+                (self.hand_size(self.player) as usize).saturating_sub(cards.len()),
+                amount as usize,
+            ),
+            IncreaseTurnDraw { amount } => self.extra_draw_value(
+                self.player,
+                self.hand_size(self.player) as usize,
+                amount as usize,
+            ),
             InterpretSelectedCardLevel => {
                 if cards.is_empty() {
                     0
@@ -730,13 +763,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 }
             }
             ProtectNextPlayerFromAttack => {
-                if self.ally(self.next) {
-                    0
-                } else {
-                    16
-                }
+                -self.health_change(self.team, -self.incoming_attack(self.player)) / 3
             }
-            SetOwnShield { amount } => ((amount as i32 - self.shield(self.player)).max(0) * 2) / 3,
+            SetOwnShield { amount } => {
+                self.shield_change(self.player, self.shield(self.player), amount as i32)
+            }
             InspectRandomNextPlayerHandCards { count } => {
                 self.inspect_effect_value(self.next, count)
             }
@@ -748,22 +779,16 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     fn strategy_value(&self, decision: &SecretStrategyDecision) -> i32 {
         match decision {
-            SecretStrategyDecision::NoInput { strategy, .. } => match strategy {
+            SecretStrategyDecision::NoInput {
+                strategy,
+                source_card,
+            } => match strategy {
                 SecretStrategy::GoldenCicada | SecretStrategy::WatchTheFire => 17,
                 SecretStrategy::StealTheBeam => 5 * self.hand_size(self.player),
-                SecretStrategy::MuddyWaters => 3 * CARD_VALUE,
-                SecretStrategy::ReturnSoul => {
-                    if self
-                        .view
-                        .spirits
-                        .iter()
-                        .any(|spirit| &spirit.player == self.player)
-                    {
-                        5
-                    } else {
-                        33
-                    }
+                SecretStrategy::MuddyWaters => {
+                    self.extra_draw_value(self.player, self.hand_size(self.player) as usize, 1)
                 }
+                SecretStrategy::ReturnSoul => self.revive_value((self.card_def)(*source_card).0),
                 SecretStrategy::DarkCrossing => {
                     if self
                         .view
@@ -843,13 +868,23 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         }
         let next = self.next;
         let loss = |target, count: i32, value| {
-            let sign = if self.ally(target) { -1 } else { 1 };
-            let before = self.hand_size(target);
-            let lost = count.min(before);
-            sign * (value * lost
-                - self
-                    .hand_curve
-                    .delta(before as usize, (before - lost) as usize))
+            let (known, unknown) = self.visible_hand(target);
+            let lost = count.min(self.hand_size(target));
+            if lost == 0 {
+                return 0;
+            }
+            let average = if unknown == 0 {
+                self.hand_value(target, &known) / known.len() as i32
+            } else {
+                value
+            };
+            let expected_unknown_lost = (lost * unknown / self.hand_size(target)) as usize;
+            -self.side(target)
+                * (average * lost
+                    + self.hand_curve.delta(
+                        known.len() + unknown as usize - expected_unknown_lost,
+                        known.len() + unknown as usize,
+                    ))
         };
         match formation {
             "radiance" => {
@@ -909,9 +944,9 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         !spent.contains(card) && elements.contains(&(self.card_def)(*card).0)
                     })
                     .map(|card| {
-                        let size = cards.len().saturating_sub(spent.len());
-                        self.card_cost(&[card])
-                            - self.hand_curve.delta(size, size.saturating_sub(1))
+                        let mut spent_and_cost = spent.to_vec();
+                        spent_and_cost.push(card);
+                        self.hand_payment(&spent_and_cost) - self.hand_payment(spent)
                     })
                     .min(),
                 _ => None,
@@ -948,10 +983,22 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     .min(38)
                         - self.hand_payment(cards)
                 }
-                Some(Reason::TurnDrawDiscard) => cards
-                    .iter()
-                    .map(|&card| self.drawn_card_value(card).1)
-                    .sum(),
+                Some(Reason::TurnDrawDiscard) => {
+                    match (&self.view.pending_choice, cards.as_slice()) {
+                        (
+                            Some(PublicPendingChoice::Visible {
+                                choice: PendingChoiceKind::Card { cards: drawn, .. },
+                                ..
+                            }),
+                            [discard],
+                        ) => self.retained_draw_value(
+                            &self.visible_hand(self.player).0,
+                            drawn,
+                            *discard,
+                        ),
+                        _ => 0,
+                    }
+                }
                 Some(Reason::EarthRendingCard) => -self.level_sum(cards),
                 _ => self.level_sum(cards),
             },
@@ -1102,20 +1149,12 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn damage(&self, amount: i32) -> i32 {
-        let remaining = self.hp(self.opponent);
-        3 * amount.min(remaining)
-            + if amount > 0 && amount >= remaining {
-                WIN_VALUE
-            } else {
-                0
-            }
+        self.damage_to_team(self.opponent, amount)
     }
 
     fn attack_value(&self, points: i32, category: ActionAttackCategory, formation: &str) -> i32 {
         let protected = self.status_on(self.player, GOLDEN_CICADA_STATUS);
-        if self.status_on(self.player, "SpiritStoneShield")
-            || (!protected && self.status_on(self.player, WATCH_FIRE_STATUS))
-        {
+        if self.attack_prevented(self.player) {
             return 0;
         }
         let mut shield = self.shield(self.previous);
@@ -1157,7 +1196,8 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             );
             points = breakdown.final_amount;
             if breakdown.damage_transform == DamageTransform::HealTarget {
-                return -3 * points;
+                let team = self.team_of(self.previous);
+                return self.side(self.previous) * self.health_change(team, points);
             }
         }
         if shield > 0 {
@@ -1167,7 +1207,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             } else {
                 points
             };
-            return 4 * shield_damage.min(shield);
+            return self.shield_change(self.previous, shield, (shield - shield_damage).max(0));
         }
         // 暗置咒符的身分不可用來估分。若有可能遭反制，折減未受保護的攻擊收益。
         if !protected
@@ -1177,9 +1217,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     && passive.formation_id.as_deref() != Some("empty-city")
             })
         {
-            return 2 * points.min(self.hp(self.opponent));
+            let team = self.team_of(self.previous);
+            return -self.side(self.previous) * self.health_loss(team, points) * 2 / 3;
         }
-        self.damage(points)
+        self.damage_to_player(self.previous, points)
     }
 
     fn attack_points(&self, formation: &str, cards: &[CardInstanceId]) -> Option<i32> {
@@ -1212,44 +1253,8 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         }
     }
 
-    fn incoming_pressure(&self) -> i32 {
-        if self.ally(self.next) || self.status_on(self.next, "CannotAct") {
-            return 0;
-        }
-        let Some(hand) = self
-            .view
-            .hands
-            .iter()
-            .find(|hand| &hand.player == self.next)
-        else {
-            return 0;
-        };
-        let (cards, unknown) = self.known_cards(self.next, &hand.cards);
-        let best = cards
-            .iter()
-            .map(|&card| self.level(card) + 4)
-            .max()
-            .unwrap_or(0);
-        let combo = self.hand_options(self.next, &cards);
-        best.max(7 * i32::from(unknown > 0)) + combo + 2 * (unknown - 1).max(0)
-    }
-
     fn recovery(&self, amount: i32) -> i32 {
-        let hp = self.hp(self.team);
-        let initial = self
-            .view
-            .initial_hp
-            .iter()
-            .find(|entry| &entry.team == self.team)
-            .map_or(hp, |entry| entry.hp);
-        let recovered = amount.min((initial - hp).max(0));
-        let safety = if self.tactical && self.shield(self.player) == 0 && recovered > 0 {
-            let pressure = self.incoming_pressure();
-            2 * i32::from(hp <= pressure && hp + recovered > pressure) * recovered.min(8)
-        } else {
-            0
-        };
-        recovered + if hp < initial / 2 { recovered } else { 0 } + safety
+        self.health_change(self.team, amount)
     }
 
     fn ally(&self, player: &PlayerId) -> bool {
@@ -1287,34 +1292,15 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         cards.iter().map(|&card| self.level(card)).sum()
     }
 
-    fn card_cost(&self, cards: &[CardInstanceId]) -> i32 {
-        self.level_sum(cards) + 3 * cards.len() as i32
-    }
-
-    fn hand_payment(&self, cards: &[CardInstanceId]) -> i32 {
-        let before = self.hand_size(self.player) as usize;
-        let options = match (
-            self.tactical,
-            self.view
-                .hands
-                .iter()
-                .find(|hand| &hand.player == self.player),
-        ) {
-            (true, Some(hand)) => {
-                let (held, _) = self.known_cards(self.player, &hand.cards);
-                let kept = held
-                    .iter()
-                    .copied()
-                    .filter(|card| !cards.contains(card))
-                    .collect::<Vec<_>>();
-                self.hand_options(self.player, &held) - self.hand_options(self.player, &kept)
-            }
-            _ => 0,
-        };
-        self.card_cost(cards) + options
-            - self
-                .hand_curve
-                .delta(before, before.saturating_sub(cards.len()))
+    fn effective_level_sum(&self, cards: &[CardInstanceId]) -> i32 {
+        cards
+            .iter()
+            .map(|&card| {
+                self.state
+                    .and_then(|state| state.card_level_for(self.player, card))
+                    .map_or_else(|| self.level(card), |level| level.value() as i32)
+            })
+            .sum()
     }
 }
 
@@ -1323,6 +1309,115 @@ mod tests {
     use super::*;
     use crate::domain::{CardMoveDelta, CardZone, GameEvent, GameSetup};
     use crate::public_view::{Viewer, state_for};
+
+    #[test]
+    fn early_damage_is_worth_more_than_safe_recovery_and_survives_search_scoring() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let mut state =
+            GameState::from_setup(&GameSetup::two_player(player.clone(), opponent, 100));
+        state.hp[0].hp = 80;
+        let decision = Decision {
+            player: player.clone(),
+            view: state_for(&state, Viewer::Player(player)),
+            candidates: Vec::new(),
+        };
+        let scoring = Scoring::new(&decision, |_| (Element::Fire, 3));
+        let progress = scoring.damage_progress();
+        assert_eq!(scoring.recovery(10), 10);
+        assert_eq!(scoring.damage(10), 30);
+
+        state.hp[1].hp -= 10;
+        assert_eq!(progress.score(&state), 20);
+        state.hp[0].hp -= 10;
+        assert_eq!(progress.score(&state), 0);
+        state.hp[0].hp += 10;
+        state.hp[1].hp += 10;
+        assert_eq!(progress.score(&state), 0);
+    }
+
+    #[test]
+    fn recovering_life_is_worth_more_inside_the_next_attack_range() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let mut state =
+            GameState::from_setup(&GameSetup::two_player(player.clone(), opponent, 100));
+        let score = |state: &GameState, threat: bool| {
+            let mut view = state_for(state, Viewer::Player(player.clone()));
+            if threat {
+                view.hands[1].cards =
+                    PublicCardRefs::Known((1..=3).map(CardInstanceId::new).collect());
+            }
+            Scoring::new(
+                &Decision {
+                    player: player.clone(),
+                    view,
+                    candidates: Vec::new(),
+                },
+                |_| (Element::Fire, 3),
+            )
+            .recovery(10)
+        };
+        state.hp[0].hp = 60;
+        assert_eq!(score(&state, true), 10);
+        state.hp[0].hp = 12;
+        assert_eq!(score(&state, false), 18);
+        assert_eq!(score(&state, true), 50);
+        state.hp[0].hp = 100;
+        assert_eq!(score(&state, true), 0);
+    }
+
+    #[test]
+    fn shield_damage_matches_the_value_of_removing_that_shield() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let mut state = GameState::from_setup(&GameSetup::two_player(
+            player.clone(),
+            opponent.clone(),
+            100,
+        ));
+        state.shields[1].value = 10;
+        state.hands[0].cards = vec![CardInstanceId::new(1)];
+        let decision = Decision {
+            player: player.clone(),
+            view: state_for(&state, Viewer::Player(player)),
+            candidates: Vec::new(),
+        };
+        let scoring = Scoring::new(&decision, |_| (Element::Metal, 3));
+        assert_eq!(
+            scoring.attack_value(5, ActionAttackCategory::Physical, "weapon"),
+            scoring.shield_change(&opponent, 10, 0)
+        );
+        assert!(scoring.shield_value(&opponent, 1) > 0);
+    }
+
+    #[test]
+    fn replacing_a_charged_spirit_counts_both_the_old_and_new_spirit() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let mut state =
+            GameState::from_setup(&GameSetup::two_player(player.clone(), opponent, 100));
+        let score = |state: &GameState| {
+            let mut view = state_for(state, Viewer::Player(player.clone()));
+            view.spirits.push(crate::domain::PlayerSpirit {
+                player: player.clone(),
+                spirit: SpiritKind::Metal,
+                power: 6,
+            });
+            let decision = Decision {
+                player: player.clone(),
+                view,
+                candidates: Vec::new(),
+            };
+            let scoring = Scoring::new(&decision, |_| (Element::Metal, 3));
+            (
+                scoring.summon_value(SpiritKind::Wood),
+                scoring.spirit_reserve(&player, SpiritKind::Wood, 2)
+                    - scoring.spirit_reserve(&player, SpiritKind::Metal, 6),
+            )
+        };
+        let (healthy, delta) = score(&state);
+        assert_eq!(healthy, delta);
+        assert!(healthy < 0);
+        state.hp[0].hp = 8;
+        assert!(score(&state).0 > healthy);
+    }
 
     #[test]
     fn inspection_values_only_new_cards_the_seat_can_still_use() {
@@ -1419,16 +1514,14 @@ mod tests {
                 view: state_for(state, Viewer::Player(player.clone())),
                 candidates: Vec::new(),
             };
-            Scoring::new(&decision, |_| (Element::Fire, 3)).formation_value(
-                FormationEffect::CoverCounter,
-                &[],
-                id,
-            )
+            Scoring::new(&decision, |_| (Element::Fire, 3)).cover_value(id)
         };
-        assert_eq!(value(&state, "empty-city"), 8);
-        assert_eq!(value(&state, "defense"), 22);
+        let safe_bluff = value(&state, "empty-city");
+        let safe_counter = value(&state, "defense");
+        assert!(0 < safe_bluff && safe_bluff < safe_counter);
         state.hp[0].hp = 20;
-        assert_eq!(value(&state, "empty-city"), 10);
+        assert!(value(&state, "empty-city") > safe_bluff);
+        assert!(value(&state, "defense") > safe_counter);
         state.hand_mut(&target).unwrap().clear();
         assert_eq!(value(&state, "empty-city"), 0);
     }

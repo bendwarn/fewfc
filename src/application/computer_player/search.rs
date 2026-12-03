@@ -211,7 +211,7 @@ fn plans(
                     let next = commands::decision_for_policy(&projected, &decision.player, false)?;
                     let mut updated = knowledge.clone();
                     updated.observe(&decision.player, &events);
-                    let Some(plan) = plans(
+                    let Some(mut plan) = plans(
                         rules,
                         &projected,
                         &next,
@@ -225,6 +225,7 @@ fn plans(
                     .next() else {
                         continue;
                     };
+                    plan.estimate += scoring.damage_progress().score(&projected);
                     plan
                 }
             }

@@ -1,7 +1,7 @@
 use super::{
     Candidate, Decision, HandCountCurve,
     knowledge::HandKnowledge,
-    scoring::{Scoring, WIN_VALUE},
+    scoring::{DamageProgress, Scoring, WIN_VALUE},
     search::{Plan, quick_command},
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
@@ -19,10 +19,10 @@ const SCORE_WINDOW: i32 = 36;
 const MAX_AUTOMATIC_STEPS: usize = 12;
 
 pub(super) struct DrawForecast {
-    cards: Vec<(i32, i32)>,
+    deck: Vec<CardInstanceId>,
+    hand: Vec<CardInstanceId>,
     draw_count: usize,
     included_bonus: i32,
-    hand_adjustment: i32,
 }
 
 impl DrawForecast {
@@ -63,38 +63,47 @@ impl DrawForecast {
                     )
                 }) =>
             {
-                cards.len()
+                cards.as_slice()
             }
-            Command::ChangeProfession { cards, .. } => cards.len(),
-            Command::PassAction { .. } => 0,
+            Command::ChangeProfession { cards, .. } => cards.as_slice(),
+            Command::PassAction { .. } => &[],
             _ => return None,
         };
-        let remaining = hand.len().saturating_sub(spent);
-        let draw_count = crate::rules::base::turn_draw_count(state, player, remaining);
+        let remaining = hand
+            .iter()
+            .copied()
+            .filter(|card| !spent.contains(card))
+            .collect::<Vec<_>>();
+        let draw_count = crate::rules::base::turn_draw_count(state, player, remaining.len());
         if draw_count > deck.len() {
             return None;
         }
         // 排序後每條路線都用相同種子抽樣，牌堆的實際順序不會影響決策。
         deck.sort_unstable();
         Some(Self {
-            cards: deck
-                .into_iter()
-                .map(|card| scoring.drawn_card_value(card))
-                .collect(),
+            deck,
+            hand: remaining,
             draw_count,
             included_bonus: scoring.draw_bonus_value(hand.len()),
-            hand_adjustment: scoring
-                .hand_count_adjustment(remaining, remaining + draw_count.saturating_sub(1)),
         })
     }
 
-    fn sample(&self, rng: &mut SimulationRng) -> i32 {
-        let mut cards = self.cards.clone();
+    fn sample(
+        &self,
+        rng: &mut SimulationRng,
+        player: &PlayerId,
+        scoring: &Scoring<'_, impl Fn(CardInstanceId) -> (crate::domain::Element, i32)>,
+    ) -> i32 {
+        let mut cards = self.deck.clone();
         rng.shuffle_prefix(&mut cards, self.draw_count);
         let drawn = &cards[..self.draw_count];
-        let kept: i32 = drawn.iter().map(|(value, _)| value).sum();
-        let discard = drawn.iter().map(|(_, value)| *value).max().unwrap_or(0);
-        kept + discard - self.included_bonus + self.hand_adjustment
+        let before = scoring.hand_value(player, &self.hand);
+        let after = drawn
+            .iter()
+            .map(|&discard| scoring.retained_draw_value(&self.hand, drawn, discard))
+            .max()
+            .unwrap_or(before);
+        after - before - self.included_bonus
     }
 }
 
@@ -158,6 +167,14 @@ pub(super) fn choose(
         None
     };
     let seed = public_seed(decision);
+    let scoring = Scoring::new(decision, |card| {
+        let definition = state.card_def(card).expect("抽牌樣本只使用可見牌面");
+        (definition.element, definition.level.value() as i32)
+    })
+    .with_state(state)
+    .with_knowledge(knowledge)
+    .with_hand_curve(curve);
+    let damage_progress = scoring.damage_progress();
     let sample = |index, sample_number| {
         let mut rng = SimulationRng(seed.wrapping_add(sample_number as u64));
         let plan: &Plan = &plans[index];
@@ -169,10 +186,17 @@ pub(super) fn choose(
                 plan,
                 &mut rng,
                 position,
+                &damage_progress,
                 knowledge.clone(),
                 curve,
             ),
-            None => Some(plan.estimate + plan.draw.as_ref()?.sample(&mut rng)),
+            None => Some(
+                plan.estimate
+                    + plan
+                        .draw
+                        .as_ref()?
+                        .sample(&mut rng, &decision.player, &scoring),
+            ),
         }
     };
     // 每次估值都扣掉相同樣本中基準路線的結果，避免不同樣本的運氣左右選招。
@@ -325,6 +349,7 @@ fn simulate(
     plan: &Plan,
     rng: &mut SimulationRng,
     initial_value: i32,
+    damage_progress: &DamageProgress<'_>,
     mut knowledge: HandKnowledge,
     curve: HandCountCurve,
 ) -> Option<i32> {
@@ -356,7 +381,8 @@ fn simulate(
                 GameOutcome::Draw => 0,
             })
         }
-        _ => position_value(&state, player, &knowledge, curve),
+        _ => position_value(&state, player, &knowledge, curve)
+            .map(|value| value + damage_progress.score(&state)),
     }
 }
 
@@ -466,7 +492,7 @@ impl SimulationRng {
 mod tests {
     use super::*;
     use crate::application::GameRecord;
-    use crate::domain::GameSetup;
+    use crate::domain::{Element, GameSetup};
     use crate::rules::MainPhaseCommandRole;
 
     #[test]
@@ -477,18 +503,27 @@ mod tests {
             PlayerId::new("b"),
             100,
         ));
-        let material_gained = |hand_size| {
+        let decision = Decision {
+            player: player.clone(),
+            view: state_for(&state, Viewer::Player(player.clone())),
+            candidates: Vec::new(),
+        };
+        let scoring = Scoring::new(&decision, |_| (Element::Fire, 3));
+        let material_gained = |hand_size: usize| {
             let draw_count = crate::rules::base::turn_draw_count(&state, &player, hand_size);
             let forecast = DrawForecast {
-                cards: vec![(6, -6); 5],
+                deck: (1..=5).map(CardInstanceId::new).collect(),
+                hand: (6..6 + hand_size as u64).map(CardInstanceId::new).collect(),
                 draw_count,
                 included_bonus: 0,
-                hand_adjustment: 0,
             };
-            (draw_count, forecast.sample(&mut SimulationRng(9)))
+            (
+                draw_count,
+                forecast.sample(&mut SimulationRng(9), &player, &scoring),
+            )
         };
-        assert_eq!(material_gained(4), (2, 6));
-        assert_eq!(material_gained(3), (3, 12));
+        assert_eq!(material_gained(4), (2, 3));
+        assert_eq!(material_gained(3), (3, 6));
     }
 
     #[test]
@@ -568,6 +603,11 @@ mod tests {
             draw: None,
             complete: true,
         };
+        let scoring = Scoring::new(&decision, |card| {
+            let definition = state.card_def(card).unwrap();
+            (definition.element, definition.level.value() as i32)
+        });
+        let damage_progress = scoring.damage_progress();
         let run = |world| {
             simulate(
                 &OfficialRules::new(),
@@ -576,6 +616,7 @@ mod tests {
                 &plan,
                 &mut SimulationRng(12),
                 0,
+                &damage_progress,
                 HandKnowledge::default(),
                 HandCountCurve::default(),
             )

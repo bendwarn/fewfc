@@ -7,8 +7,8 @@ use crate::public_view::{PublicCardInterpretation, PublicCardRefs};
 use crate::rules::base::attack_resolution::elemental_attack_point_breakdown;
 use crate::rules::pouch::{LURE_PLAYER_STATUS, LURE_SPIRIT_STATUS};
 
-// 未知牌以三級牌為期望值，兩隊用同一套尺度。
-pub(super) const UNKNOWN_CARD_VALUE: i32 = 6;
+// 看不到牌面時，以三級牌的基礎價值估計。
+pub(super) const UNKNOWN_CARD_VALUE: i32 = 3;
 
 impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     pub(in crate::application::computer_player) fn position_value(&self) -> i32 {
@@ -31,7 +31,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                     && self.view.pending_choice.is_none()
             })
             .map_or(0, |player| 3 * self.side(player));
-        3 * (self.hp(self.team) - self.hp(self.opponent))
+        self.health_value(self.team, self.hp(self.team))
+            - self.health_value(self.opponent, self.hp(self.opponent))
             + initiative
             + self.material()
             + self.ongoing_turn_denial()
@@ -43,7 +44,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             + self.remembered_hand_value()
     }
 
-    fn side(&self, player: &PlayerId) -> i32 {
+    pub(super) fn side(&self, player: &PlayerId) -> i32 {
         if self.ally(player) { 1 } else { -1 }
     }
 
@@ -51,6 +52,12 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         let order = &self.view.turn_order;
         let index = order.iter().position(|id| id == player).unwrap();
         &order[(index + 1) % order.len()]
+    }
+
+    pub(super) fn previous_before(&self, player: &PlayerId) -> &PlayerId {
+        let order = &self.view.turn_order;
+        let index = order.iter().position(|seat| seat == player).unwrap();
+        &order[(index + order.len() - 1) % order.len()]
     }
 
     fn material(&self) -> i32 {
@@ -61,14 +68,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .map(|hand| {
                 let (known, unknown) = self.known_cards(&hand.player, &hand.cards);
                 self.side(&hand.player)
-                    * (self.card_cost(&known)
-                        + UNKNOWN_CARD_VALUE * unknown
-                        + if self.tactical {
-                            self.hand_options(&hand.player, &known)
-                        } else {
-                            0
-                        }
-                        + self.hand_curve.adjustment(known.len() + unknown as usize))
+                    * (self.hand_value(&hand.player, &known)
+                        + self.unknown_hand_value(known.len(), unknown as usize))
             })
             .sum::<i32>();
         let pouches = self
@@ -83,13 +84,16 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .view
             .shields
             .iter()
-            .map(|shield| self.side(&shield.player) * (shield.value.min(18) + shield.value / 3))
+            .map(|shield| self.shield_change(&shield.player, 0, shield.value))
             .sum::<i32>();
         let spirits = self
             .view
             .spirits
             .iter()
-            .map(|spirit| self.side(&spirit.player) * Self::spirit_reserve(spirit.power))
+            .map(|spirit| {
+                self.side(&spirit.player)
+                    * self.spirit_reserve(&spirit.player, spirit.spirit, spirit.power)
+            })
             .sum::<i32>();
         let professions = self
             .view
@@ -135,47 +139,6 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         }
         let unknown = count.saturating_sub(visible.len()) as i32;
         (visible, unknown)
-    }
-
-    pub(super) fn hand_options(&self, player: &PlayerId, cards: &[CardInstanceId]) -> i32 {
-        let mut elements = [0_usize; 5];
-        let mut ranks = [0; 5];
-        for &card in cards {
-            let (element, level) = (self.card_def)(card);
-            let index = match element {
-                Element::Wood => 0,
-                Element::Fire => 1,
-                Element::Earth => 2,
-                Element::Metal => 3,
-                Element::Water => 4,
-            };
-            elements[index] += 1;
-            ranks[(level - 1).clamp(0, 4) as usize] += 1;
-        }
-        // 同五行、相生與同級的組合都能擴大陣形選擇；保命用途則取決於生命與護罩。
-        let suited = elements
-            .iter()
-            .map(|group| group.saturating_sub(1) as i32 * 2)
-            .max()
-            .unwrap_or(0);
-        let sequence = (0..5)
-            .filter(|&index| (0..3).all(|offset| elements[(index + offset) % 5] != 0))
-            .count()
-            .min(2) as i32
-            * 3;
-        let matching = ranks.into_iter().max().unwrap_or(0);
-        let life = self
-            .view
-            .players
-            .iter()
-            .find(|seat| &seat.id == player)
-            .map_or(0, |seat| self.hp(&seat.team));
-        let defense = if self.shield(player) == 0 && life <= 30 {
-            i32::from(elements[4] >= 2) * 3 + i32::from(elements[2] >= 2) * 3
-        } else {
-            0
-        };
-        suited + sequence + (matching - 1_i32).max(0) * 2 + defense
     }
 
     fn draw_supply(&self) -> i32 {
@@ -505,7 +468,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .sum()
     }
 
-    fn hp_cap(&self, team: &crate::domain::TeamId) -> i32 {
+    pub(super) fn hp_cap(&self, team: &crate::domain::TeamId) -> i32 {
         self.view
             .initial_hp
             .iter()
@@ -550,14 +513,14 @@ mod tests {
         let baseline = score(&state);
         for count in (1..=5).rev() {
             *state.hand_mut(&opponent).unwrap() = (1..=count).map(CardInstanceId::new).collect();
-            assert_eq!(score(&state) - baseline, -6 * count as i32);
+            assert_eq!(score(&state) - baseline, -UNKNOWN_CARD_VALUE * count as i32);
         }
         state.hand_mut(&opponent).unwrap().clear();
         state
             .hand_mut(&teammate)
             .unwrap()
             .push(CardInstanceId::new(9));
-        assert_eq!(score(&state) - baseline, 6);
+        assert_eq!(score(&state) - baseline, UNKNOWN_CARD_VALUE);
         state
             .hand_mut(&other_opponent)
             .unwrap()
@@ -566,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn hand_curves_change_quantity_while_preserving_card_quality_and_endpoints() {
+    fn hand_curves_only_adjust_unseen_cards() {
         let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
         let mut state = GameState::from_setup(&GameSetup::two_player(
             player.clone(),
@@ -574,9 +537,9 @@ mod tests {
             100,
         ));
         let cases = [
-            (HandCountCurve::Linear, [0, 6, 12, 18, 24, 30]),
-            (HandCountCurve::DiminishingReturns, [0, 10, 18, 24, 28, 30]),
-            (HandCountCurve::IncreasingReturns, [0, 2, 6, 12, 20, 30]),
+            (HandCountCurve::Linear, [0, 3, 6, 9, 12, 15]),
+            (HandCountCurve::DiminishingReturns, [0, 5, 9, 12, 14, 15]),
+            (HandCountCurve::IncreasingReturns, [0, 1, 3, 6, 10, 15]),
         ];
         let score = |state: &GameState, curve, level| {
             Scoring::new(
@@ -592,17 +555,21 @@ mod tests {
         };
         for (curve, values) in cases {
             state.hand_mut(&player).unwrap().clear();
+            state.hand_mut(&opponent).unwrap().clear();
             let baseline = score(&state, curve, 3);
             for (count, expected) in values.into_iter().enumerate() {
                 let hand = (1..=count as u64)
                     .map(CardInstanceId::new)
                     .collect::<Vec<_>>();
+                *state.hand_mut(&opponent).unwrap() = hand.clone();
+                assert_eq!(baseline - score(&state, curve, 3), expected);
+                state.hand_mut(&opponent).unwrap().clear();
                 *state.hand_mut(&player).unwrap() = hand;
-                assert_eq!(score(&state, curve, 3) - baseline, expected);
                 assert_eq!(
-                    score(&state, curve, 4) - score(&state, curve, 3),
-                    count as i32
+                    score(&state, curve, 3),
+                    score(&state, HandCountCurve::Linear, 3)
                 );
+                state.hand_mut(&player).unwrap().clear();
             }
         }
     }

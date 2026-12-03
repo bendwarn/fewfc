@@ -173,6 +173,59 @@ fn computer_conserves_cards_against_a_small_shield_and_respects_environment_heal
 }
 
 #[test]
+fn computer_uses_the_two_card_formation_when_single_cards_cannot_finish() {
+    let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+    let setup = fewfc::domain::GameSetup::two_player(player.clone(), opponent, 100);
+    let rules = OfficialRules::new();
+    let setup = rules
+        .configure_game(setup.players, setup.turn_order, Vec::new())
+        .unwrap();
+    let card = |element, level| {
+        setup
+            .card_instances
+            .iter()
+            .find(|instance| {
+                setup.card_defs.iter().any(|definition| {
+                    definition.id == instance.definition
+                        && definition.element == element
+                        && definition.level.value() == level
+                })
+            })
+            .unwrap()
+            .instance
+    };
+    let hand = [
+        card(Element::Metal, 2),
+        card(Element::Metal, 3),
+        card(Element::Wood, 5),
+        card(Element::Fire, 2),
+    ];
+    let mut deck = hand.to_vec();
+    deck.extend(
+        rules
+            .official_deck_order(&setup)
+            .unwrap()
+            .into_iter()
+            .filter(|card| !hand.contains(card)),
+    );
+    let mut record = GameRecord::start(setup, deck).unwrap();
+    record.advance_until_decision().unwrap();
+    let mut state = record.state().clone();
+    state.hp[0].hp = 8;
+    state.hp[1].hp = 10;
+    let selected = choose_command(&state, &player).unwrap();
+    assert!(
+        matches!(&selected, Command::PerformFormation { formation_id, cards, .. }
+        if formation_id == "weapon" && cards == &hand[..2]),
+        "{selected:?}"
+    );
+    assert!(matches!(
+        rules.decide_command(&state, selected).unwrap().last(),
+        Some(fewfc::domain::GameEvent::GameEnded { .. })
+    ));
+}
+
+#[test]
 fn out_of_turn_earth_rending_answers_resume_from_the_game_record() {
     use fewfc::domain::{
         FIVE_DIRECTIONS_LEGEND_MODULE_ID, HERO_SCHOOLS_MODULE_ID, STAR_MODULE_ID,

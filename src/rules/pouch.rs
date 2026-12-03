@@ -720,7 +720,7 @@ pub(crate) fn profession_is_suppressed(state: &GameState, player: &PlayerId) -> 
     has_status(state, player, LURE_PLAYER_STATUS)
 }
 
-fn spirit_for_element(element: Element) -> SpiritKind {
+pub(crate) fn spirit_for_element(element: Element) -> SpiritKind {
     match element {
         Element::Metal => SpiritKind::Metal,
         Element::Wood => SpiritKind::Wood,

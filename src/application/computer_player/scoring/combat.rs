@@ -1,0 +1,320 @@
+use super::{GOLDEN_CICADA_STATUS, Scoring, WATCH_FIRE_STATUS, WIN_VALUE};
+use crate::domain::{CardInstanceId, GameState, PlayerId, SpiritKind, SpiritSkill, TeamId};
+use crate::rules::SpiritSkillEffect;
+use crate::rules::pouch::LURE_SPIRIT_STATUS;
+use crate::rules::spirit::{player_facing_effect, skill_cost, skills_for};
+
+pub(in crate::application::computer_player) struct DamageProgress<'a> {
+    own: TeamPressure<'a>,
+    opponent: TeamPressure<'a>,
+}
+
+struct TeamPressure<'a> {
+    team: &'a TeamId,
+    initial_hp: i32,
+    danger: i32,
+}
+
+impl DamageProgress<'_> {
+    pub(in crate::application::computer_player) fn score(&self, state: &GameState) -> i32 {
+        let pressure = |baseline: &TeamPressure<'_>| {
+            state
+                .hp
+                .iter()
+                .find(|entry| &entry.team == baseline.team)
+                .map_or(0, |entry| {
+                    damage_bonus(baseline.initial_hp, entry.hp, baseline.danger)
+                })
+        };
+        pressure(&self.opponent) - pressure(&self.own)
+    }
+}
+
+fn damage_bonus(before: i32, after: i32, danger: i32) -> i32 {
+    let after = after.min(before);
+    // 將危險範圍之外的傷害補到每點三分，回復仍依生命曲線計價。
+    (before.max(danger) - after.max(danger)) + (before.max(2 * danger) - after.max(2 * danger))
+}
+
+impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> {
+    pub(super) fn team_of(&self, player: &PlayerId) -> &TeamId {
+        &self
+            .view
+            .players
+            .iter()
+            .find(|seat| &seat.id == player)
+            .unwrap()
+            .team
+    }
+
+    fn health_danger(&self, team: &TeamId) -> i32 {
+        self.view
+            .players
+            .iter()
+            .filter(|seat| &seat.team == team)
+            .map(|seat| {
+                let attacker = self.next_after(&seat.id);
+                let direct = self
+                    .view
+                    .spirits
+                    .iter()
+                    .find(|spirit| {
+                        &spirit.player == attacker
+                            && spirit.spirit == SpiritKind::Metal
+                            && !self.status_on(attacker, LURE_SPIRIT_STATUS)
+                            && self.team_of(attacker) != team
+                    })
+                    .map_or(0, |spirit| match spirit.power {
+                        6.. => 40,
+                        2.. => 10,
+                        _ => 0,
+                    });
+                self.incoming_attack(&seat.id) + direct
+            })
+            .max()
+            .unwrap_or(0)
+            .max(10)
+    }
+
+    pub(super) fn health_value(&self, team: &TeamId, hp: i32) -> i32 {
+        let danger = self.health_danger(team);
+        // 危險、緩衝與安全區間的邊際回復價值分別為五、二與一分。
+        hp - (2 * danger - hp).max(0) - 3 * (danger - hp).max(0)
+    }
+
+    pub(in crate::application::computer_player) fn damage_progress(&self) -> DamageProgress<'a> {
+        let baseline = |team: &'a TeamId| TeamPressure {
+            team,
+            initial_hp: self.hp(team),
+            danger: self.health_danger(team),
+        };
+        DamageProgress {
+            own: baseline(self.team),
+            opponent: baseline(self.opponent),
+        }
+    }
+
+    pub(super) fn health_change(&self, team: &TeamId, change: i32) -> i32 {
+        let hp = self.hp(team);
+        let after = hp.saturating_add(change).clamp(0, self.hp_cap(team));
+        self.health_value(team, after) - self.health_value(team, hp)
+    }
+
+    pub(super) fn health_loss(&self, team: &TeamId, amount: i32) -> i32 {
+        let hp = self.hp(team);
+        let damage = amount.clamp(0, hp);
+        let danger = self.health_danger(team);
+        let dangerous_damage = damage.min((danger - (hp - damage)).max(0));
+        3 * damage + 2 * dangerous_damage
+    }
+
+    pub(super) fn damage_to_team(&self, team: &TeamId, amount: i32) -> i32 {
+        let terminal = amount > 0
+            && amount >= self.hp(team)
+            && !self.view.spirits.iter().any(|spirit| {
+                spirit.spirit == SpiritKind::Wood
+                    && spirit.power == 6
+                    && self.team_of(&spirit.player) == team
+                    && !self.status_on(&spirit.player, LURE_SPIRIT_STATUS)
+            });
+        let loss = self.health_loss(team, amount) + WIN_VALUE * i32::from(terminal);
+        if team == self.team { -loss } else { loss }
+    }
+
+    pub(super) fn damage_for_each_team(
+        &self,
+        amount: i32,
+        affected: impl Fn(&PlayerId) -> bool,
+    ) -> i32 {
+        [self.team, self.opponent]
+            .into_iter()
+            .map(|team| {
+                let affected_seats = self
+                    .view
+                    .players
+                    .iter()
+                    .filter(|seat| &seat.team == team && affected(&seat.id))
+                    .count() as i32;
+                self.damage_to_team(team, amount * affected_seats)
+            })
+            .sum()
+    }
+
+    pub(super) fn attack_prevented(&self, player: &PlayerId) -> bool {
+        self.status_on(player, "SpiritStoneShield")
+            || (!self.status_on(player, GOLDEN_CICADA_STATUS)
+                && self.status_on(player, WATCH_FIRE_STATUS))
+    }
+
+    pub(super) fn incoming_attack(&self, target: &PlayerId) -> i32 {
+        let values = self.incoming_attacks.get_or_init(|| {
+            self.view
+                .turn_order
+                .iter()
+                .map(|owner| {
+                    let attacker = self.next_after(owner);
+                    if self.team_of(attacker) == self.team_of(owner)
+                        || self.status_on(attacker, "CannotAct")
+                        || self.attack_prevented(attacker)
+                    {
+                        return 0;
+                    }
+                    self.hand_attack_pressure(attacker)
+                })
+                .collect()
+        });
+        let seat = self
+            .view
+            .turn_order
+            .iter()
+            .position(|player| player == target)
+            .unwrap();
+        values[seat]
+    }
+
+    pub(super) fn shield_value(&self, owner: &PlayerId, shield: i32) -> i32 {
+        if shield <= 0 {
+            return 0;
+        }
+        // 防護罩即使只剩一點也能吸收一次攻擊。厚度另計吸收後繼續留場的價值。
+        let team = self.team_of(owner);
+        let attack = self.incoming_attack(owner);
+        let hp = self.hp(team);
+        let prevented = -self.health_change(team, -attack);
+        let lethal_pressure = if hp > 0 && attack >= hp {
+            12 + 4 * (attack - hp)
+        } else {
+            0
+        };
+        (prevented + lethal_pressure) / 3 + shield / 2
+    }
+
+    pub(super) fn shield_change(&self, owner: &PlayerId, before: i32, after: i32) -> i32 {
+        self.side(owner) * (self.shield_value(owner, after) - self.shield_value(owner, before))
+    }
+
+    pub(super) fn spirit_reserve(&self, owner: &PlayerId, kind: SpiritKind, power: u32) -> i32 {
+        if power == 0 {
+            return 0;
+        }
+        let target = self.previous_before(owner);
+        let next = self.next_after(owner);
+        let own_team = self.team_of(owner);
+        let target_team = self.team_of(target);
+        let mut best = 0;
+        for skill in skills_for(kind) {
+            let effect = player_facing_effect(skill);
+            let value = match effect {
+                SpiritSkillEffect::DamagePreviousTeam { amount } if target_team != own_team => {
+                    self.health_loss(target_team, amount as i32)
+                }
+                SpiritSkillEffect::RecoverOwnTeam { amount } => {
+                    let available = self.health_change(own_team, amount as i32);
+                    if skill == SpiritSkill::Bloom && power == skill_cost(skill) {
+                        // 滿靈力木靈也能在遭受致命傷害時自動綻放。
+                        available.max(self.incoming_attack(owner).min(amount as i32) * 2)
+                    } else {
+                        available
+                    }
+                }
+                SpiritSkillEffect::DiscardSelectedCardAndIncreaseTurnDraw { .. }
+                | SpiritSkillEffect::IncreaseTurnDraw { .. } => self.extra_draw_value(
+                    owner,
+                    self.hand_size(owner).saturating_sub(1) as usize,
+                    1,
+                ),
+                SpiritSkillEffect::InterpretSelectedCardLevel => {
+                    let (cards, unknown) = self.visible_hand(owner);
+                    let lowest = cards.iter().map(|&card| self.level(card)).min();
+                    4 * lowest
+                        .or((unknown > 0).then_some(3))
+                        .map_or(0, |level| 5 - level)
+                }
+                SpiritSkillEffect::ProtectNextPlayerFromAttack => {
+                    -self.health_change(own_team, -self.incoming_attack(owner))
+                }
+                SpiritSkillEffect::SetOwnShield { amount } => {
+                    self.shield_value(owner, amount as i32)
+                        - self.shield_value(owner, self.shield(owner))
+                }
+                SpiritSkillEffect::InspectRandomNextPlayerHandCards { count }
+                    if self.team_of(next) != own_team =>
+                {
+                    2 * (count as i32).min(self.visible_hand(next).1)
+                }
+                SpiritSkillEffect::DiscardNextPlayerDeckAndDamageByHighestLevel {
+                    multiplier,
+                    ..
+                } if self.team_of(next) != own_team => {
+                    self.health_loss(self.team_of(next), 4 * multiplier as i32)
+                }
+                _ => 0,
+            };
+            let charges_needed = skill_cost(skill).saturating_sub(power) as usize;
+            let future_weight = [45, 42, 37, 29, 20, 11][charges_needed.min(5)];
+            best = best.max(value * future_weight / 100);
+        }
+        let availability = if self.status_on(owner, LURE_SPIRIT_STATUS) {
+            2
+        } else {
+            1
+        };
+        (8 + 2 * power.min(6) as i32 + best) / availability
+    }
+
+    pub(super) fn spirit_power_change(&self, owner: &PlayerId, change: i32) -> i32 {
+        self.view
+            .spirits
+            .iter()
+            .find(|spirit| &spirit.player == owner)
+            .map_or(0, |spirit| {
+                let before = spirit.power;
+                let after = before.saturating_add_signed(change).min(6);
+                self.spirit_reserve(owner, spirit.spirit, after)
+                    - self.spirit_reserve(owner, spirit.spirit, before)
+            })
+    }
+
+    pub(super) fn summon_value(&self, kind: SpiritKind) -> i32 {
+        self.spirit_replacement(kind, 2)
+    }
+
+    pub(super) fn summon_or_charge_value(&self, kind: SpiritKind) -> i32 {
+        if self
+            .view
+            .spirits
+            .iter()
+            .any(|spirit| &spirit.player == self.player && spirit.spirit == kind)
+        {
+            self.spirit_power_change(self.player, 2)
+        } else {
+            self.summon_value(kind)
+        }
+    }
+
+    pub(super) fn revive_value(&self, element: crate::domain::Element) -> i32 {
+        let power = if self.status_on(self.player, LURE_SPIRIT_STATUS) {
+            1
+        } else {
+            1 + self
+                .view
+                .spirits
+                .iter()
+                .find(|spirit| &spirit.player == self.player)
+                .map_or(0, |spirit| spirit.power.min(5))
+        };
+        self.spirit_replacement(crate::rules::pouch::spirit_for_element(element), power)
+    }
+
+    fn spirit_replacement(&self, kind: SpiritKind, power: u32) -> i32 {
+        let previous = self
+            .view
+            .spirits
+            .iter()
+            .find(|spirit| &spirit.player == self.player)
+            .map_or(0, |spirit| {
+                self.spirit_reserve(self.player, spirit.spirit, spirit.power)
+            });
+        self.spirit_reserve(self.player, kind, power) - previous
+    }
+}
