@@ -13,6 +13,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.deploy_production && 'production' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -32,9 +36,6 @@ jobs:
     name: Web checks
     if: github.event_name != 'workflow_dispatch' || inputs.deploy_production != true
     runs-on: ubuntu-latest
-    concurrency:
-      group: pnpm-cache-writer
-      cancel-in-progress: false
     env:
       APP_ENV: development
       BETTER_AUTH_SECRET: ci-e2e-only-not-for-production-00000000
