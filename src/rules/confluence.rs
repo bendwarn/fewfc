@@ -760,7 +760,7 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
         entry(
             TUNER_ID,
             "調律師",
-            "目前無職業；以餘行牌等級總和３轉職",
+            "無／餘行３",
             &[],
             &["confluence:tuning"],
         ),
@@ -795,7 +795,7 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
         entry(
             CLEAR_WIND_ADEPT_ID,
             "晴風士",
-            "目前無職業；１２、２３、３４或４５",
+            "無／１２、２３、３４或４５",
             &[],
             &["confluence:clear-wind"],
         ),

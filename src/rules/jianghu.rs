@@ -1235,7 +1235,7 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
         entry(
             LONE_WANDERER_ID,
             "獨行客",
-            "目前無職業；一張３級牌",
+            "無／一張３級牌",
             &[],
             &[],
         ),
