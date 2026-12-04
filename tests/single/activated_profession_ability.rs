@@ -155,10 +155,6 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
     )
     .unwrap();
     assert!(matches!(
-        fewfc::application::computer_player::choose_command(&game, &player).unwrap(),
-        Command::PerformFormation { .. } | Command::ChangeProfession { .. }
-    ));
-    assert!(matches!(
         events.first(),
         Some(GameEvent::ProfessionAbilityActivated { ability_id, .. }) if ability_id == "illusion"
     ));
@@ -172,6 +168,9 @@ fn offer_completion_is_accepted_and_activation_is_first_and_unique() {
     for event in &events {
         apply_event(&mut game, event);
     }
+    let chosen = fewfc::application::computer_player::choose_command(&game, &player).unwrap();
+    assert!(matches!(&chosen, Command::PerformFormation { .. }));
+    assert!(handle_command(&game, chosen).is_ok());
     assert!(
         offers(&game)
             .iter()

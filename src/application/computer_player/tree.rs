@@ -1,11 +1,12 @@
 use super::{
-    Candidate, Decision, HandCountCurve,
+    Candidate, Decision, TacticalScores, TacticalTrace, TacticalWeights,
     belief::Belief,
     commands,
     knowledge::HandKnowledge,
     rollout::{SimulationRng, public_seed},
-    scoring::{DamageProgress, position_scorer},
+    scoring::position_scorer,
     search::{Plan, is_fire_preparation},
+    tactics::{TacticalBranch, TacticalWorld},
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
 use crate::domain::{
@@ -20,8 +21,10 @@ use std::collections::HashMap;
 
 const ROOT_WIDTH: usize = 4;
 const REPLY_WIDTH: usize = 3;
-const PAIRED_WORLDS: usize = 2;
-const EXTRA_ROLLOUTS: usize = 1;
+const INITIAL_WORLDS: usize = 2;
+const MAX_WORLDS: usize = 6;
+const EXTRA_FINALISTS: usize = 2;
+const REPLACEMENT_GAIN: f64 = 4.0;
 const MAX_COMMANDS: usize = 16;
 const MAX_AUTOMATIC_STEPS: usize = 24;
 const WIN: i32 = 1_000;
@@ -30,12 +33,47 @@ pub(super) struct SearchResult {
     pub plan: usize,
     pub rollouts: usize,
     pub gain: i32,
+    pub avoidable_loss_worlds: usize,
+    pub tactical_trace: TacticalTrace,
 }
 
 #[derive(Default)]
 struct Edge {
     visits: u32,
     total: i32,
+}
+
+struct Comparison {
+    branch: usize,
+    gain: f64,
+    pairs: usize,
+    least: f64,
+    most: f64,
+    loss_changes: bool,
+}
+
+impl Comparison {
+    fn extra_worlds(&self, gap: f64) -> usize {
+        let margin = (self.gain - REPLACEMENT_GAIN).abs().min(gap);
+        let close = (1.0 - margin / 6.0).max(0.0);
+        let disagrees = self.least < 0.0 && self.most > 0.0;
+        let disagreement = if disagrees {
+            (0.5 + (self.most - self.least) / 80.0).min(1.0)
+        } else {
+            0.0
+        };
+        let loss = if self.loss_changes && (disagrees || self.gain.abs() < 2.0 * REPLACEMENT_GAIN) {
+            1.0
+        } else {
+            0.0
+        };
+        let urgency = close.max(disagreement).max(loss);
+        if self.least == 0.0 && self.most == 0.0 {
+            0
+        } else {
+            (urgency * (MAX_WORLDS - INITIAL_WORLDS) as f64).ceil() as usize
+        }
+    }
 }
 
 impl Edge {
@@ -82,10 +120,9 @@ struct Search<'a> {
     rules: &'a OfficialRules,
     player: &'a PlayerId,
     team: &'a TeamId,
-    curve: HandCountCurve,
     first_turn: u64,
-    initial: i32,
-    damage_progress: DamageProgress<'a>,
+    initial: TacticalScores,
+    weights: TacticalWeights,
     nodes: HashMap<InformationSet, Node>,
 }
 
@@ -94,7 +131,6 @@ pub(super) fn choose(
     state: &GameState,
     decision: &Decision,
     memories: &[HandKnowledge],
-    curve: HandCountCurve,
     plans: &[Plan],
 ) -> Option<SearchResult> {
     let root = state
@@ -161,67 +197,44 @@ pub(super) fn choose(
         .iter()
         .find(|seat| seat.id == decision.player)?
         .team;
-    let initial = position_scorer(state, decision, &memories[root], curve, true);
+    let initial = position_scorer(state, decision, &memories[root], true);
     let mut search = Search {
         rules,
         player: &decision.player,
         team,
-        curve,
         first_turn: state.turn_number,
-        initial: initial.position_value(),
-        damage_progress: initial.damage_progress(),
+        initial: initial.tactical_scores(),
+        weights: initial.tactical_weights(),
         nodes: HashMap::new(),
     };
     let mut results = (0..branches.len())
-        .map(|_| std::array::from_fn::<_, PAIRED_WORLDS, _>(|_| Edge::default()))
+        .map(|_| std::array::from_fn::<_, MAX_WORLDS, _>(|_| Edge::default()))
         .collect::<Vec<_>>();
+    let mut rollouts = 0;
+    let mut worlds = vec![[None; MAX_WORLDS]; branches.len()];
     let seed = public_seed(decision);
-    for sample in 0..PAIRED_WORLDS {
+    for sample in 0..INITIAL_WORLDS {
         let mut rng = SimulationRng(seed.wrapping_add(sample as u64));
         let Some(world) = belief.sample(&mut rng) else {
             continue;
         };
         // 各根分支對照相同未知牌與亂數起點。
-        for (outcomes, (plan, candidate)) in results.iter_mut().zip(&branches) {
-            if let Some(reward) = search.play(
+        for (branch, (plan, candidate)) in branches.iter().enumerate() {
+            rollouts += 1;
+            if let Some(world) = search.play(
                 world.clone(),
                 candidate,
                 &plans[*plan],
                 rng,
                 memories.to_vec(),
             ) {
-                outcomes[sample].update(reward);
+                results[branch][sample].update(world.reward);
+                worlds[branch][sample] = Some(world);
             }
         }
     }
     if results[0].iter().all(|edge| edge.visits == 0) {
         return None;
-    }
-    for index in 0..EXTRA_ROLLOUTS {
-        let sample = index % PAIRED_WORLDS;
-        let visits = results.iter().map(|outcomes| outcomes[sample].visits).sum();
-        let Some(branch) = (0..results.len())
-            .filter(|&i| results[i][sample].visits != 0)
-            .max_by(|&a, &b| {
-                results[a][sample]
-                    .priority(1.0, visits)
-                    .total_cmp(&results[b][sample].priority(1.0, visits))
-            })
-        else {
-            continue;
-        };
-        let mut rng = SimulationRng(seed.wrapping_add(sample as u64));
-        if let Some(world) = belief.sample(&mut rng)
-            && let Some(reward) = search.play(
-                world,
-                branches[branch].1,
-                &plans[branches[branch].0],
-                rng,
-                memories.to_vec(),
-            )
-        {
-            results[branch][sample].update(reward);
-        }
     }
     let previous = &state.turn_order[(root + state.turn_order.len() - 1) % state.turn_order.len()];
     let attacks_shield = state.shield(previous).is_some_and(|shield| shield > 0)
@@ -237,45 +250,166 @@ pub(super) fn choose(
                 }
             )
         });
-    let (best, gain) = (1..results.len())
-        .filter_map(|branch| {
-            let mut delta = 0.0;
-            let mut paired = 0;
-            let mut all_improved = true;
-            for (base, other) in results[0].iter().zip(&results[branch]) {
-                if base.visits > 0 && other.visits > 0 {
-                    let difference = other.average() - base.average();
-                    delta += difference;
-                    paired += 1;
-                    all_improved &= difference > 0.0;
-                }
-            }
-            // 同一單張攻擊打在防護罩上時，樣本必須一致支持才值得換掉較珍貴的牌。
-            if !all_improved
-                && attacks_shield
-                && matches!((&branches[0].1.command, &branches[branch].1.command),
+    let compare = |branch: usize, results: &[[Edge; MAX_WORLDS]]| {
+        // 同一單張攻擊打在防護罩上時，樣本必須一致支持才值得換掉較珍貴的牌。
+        let requires_consensus = attacks_shield
+            && matches!((&branches[0].1.command, &branches[branch].1.command),
                     (Command::PerformFormation { formation_id: first, cards: a, .. },
                      Command::PerformFormation { formation_id: other, cards: b, .. })
-                        if first == other && a.len() == 1 && b.len() == 1)
-            {
-                return None;
+                        if first == other && a.len() == 1 && b.len() == 1);
+        let margin = plans[branches[branch].0].estimate - plans[branches[0].0].estimate;
+        paired_comparison(
+            branch,
+            &results[0],
+            &results[branch],
+            margin,
+            requires_consensus,
+        )
+    };
+    let mut compared = (1..results.len())
+        .filter_map(|branch| compare(branch, &results))
+        .collect::<Vec<_>>();
+    compared.sort_by(|a, b| {
+        b.gain
+            .total_cmp(&a.gain)
+            .then_with(|| b.branch.cmp(&a.branch))
+    });
+    if let Some(best) = compared.first().filter(|best| best.pairs == INITIAL_WORLDS) {
+        let finalists = compared
+            .iter()
+            .take(EXTRA_FINALISTS)
+            .take_while(|candidate| candidate.pairs == INITIAL_WORLDS)
+            .collect::<Vec<_>>();
+        let gap = finalists
+            .get(1)
+            .filter(|runner_up| best.gain > REPLACEMENT_GAIN && runner_up.gain > 0.0)
+            .map_or(f64::INFINITY, |runner_up| best.gain - runner_up.gain);
+        let extra = finalists
+            .iter()
+            .map(|candidate| candidate.extra_worlds(gap))
+            .max()
+            .unwrap_or(0);
+        let finalists = std::iter::once(0)
+            .chain(finalists.iter().map(|candidate| candidate.branch))
+            .collect::<Vec<_>>();
+        let mut accepted = false;
+        for sample in INITIAL_WORLDS..INITIAL_WORLDS + extra {
+            let mut rng = SimulationRng(seed.wrapping_add(sample as u64));
+            let Some(world) = belief.sample(&mut rng) else {
+                continue;
+            };
+            // 一組補充結果要涵蓋每個入圍方案，才一起加入對照。
+            let rewards = finalists
+                .iter()
+                .map(|&branch| {
+                    let (plan, candidate) = branches[branch];
+                    rollouts += 1;
+                    search.play(
+                        world.clone(),
+                        candidate,
+                        &plans[plan],
+                        rng,
+                        memories.to_vec(),
+                    )
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(rewards) = rewards {
+                for (&branch, world) in finalists.iter().zip(rewards) {
+                    results[branch][sample].update(world.reward);
+                    worlds[branch][sample] = Some(world);
+                }
+                accepted = true;
             }
-            // 保留一份局面估值作為對照，避免單一樣本的小幅差距蓋過已知牌面的代價。
-            let margin = plans[branches[branch].0].estimate - plans[branches[0].0].estimate;
-            let prior = margin.clamp(-WIN / 2, WIN / 2);
-            (paired > 0).then(|| (branch, (delta + f64::from(prior)) / f64::from(paired + 1)))
+        }
+        if accepted {
+            compared = finalists
+                .into_iter()
+                .skip(1)
+                .filter_map(|branch| compare(branch, &results))
+                .collect();
+        }
+    }
+    let (best, gain) = compared
+        .iter()
+        .filter(|candidate| candidate.gain > REPLACEMENT_GAIN)
+        .max_by(|a, b| {
+            a.gain
+                .total_cmp(&b.gain)
+                .then_with(|| a.branch.cmp(&b.branch))
         })
-        .filter(|&(_, gain)| gain > 4.0)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap_or((0, 0.0));
+        .map_or((0, 0.0), |candidate| (candidate.branch, candidate.gain));
+    let avoidable_loss_worlds = worlds[best]
+        .iter()
+        .enumerate()
+        .filter(|&(sample, world)| {
+            world.is_some_and(|world| world.lost_before_next_action)
+                && worlds.iter().any(|branch| {
+                    branch[sample].is_some_and(|other| !other.lost_before_next_action)
+                })
+        })
+        .count();
+    let tactical_trace = TacticalTrace {
+        weights: search.weights,
+        branches: branches
+            .iter()
+            .enumerate()
+            .map(|(index, (_, candidate))| TacticalBranch {
+                command: candidate.command.clone(),
+                selected: index == best,
+                worlds: worlds[index].iter().copied().collect(),
+                comparison_gain: if index == 0 {
+                    Some(0.0)
+                } else {
+                    compared
+                        .iter()
+                        .find(|comparison| comparison.branch == index)
+                        .map(|comparison| comparison.gain)
+                },
+            })
+            .collect(),
+    };
     Some(SearchResult {
         plan: branches[best].0,
-        rollouts: results
-            .iter()
-            .flatten()
-            .map(|edge| edge.visits as usize)
-            .sum(),
+        rollouts,
         gain: gain.round() as i32,
+        avoidable_loss_worlds,
+        tactical_trace,
+    })
+}
+
+fn paired_comparison(
+    branch: usize,
+    baseline: &[Edge],
+    challenger: &[Edge],
+    margin: i32,
+    requires_consensus: bool,
+) -> Option<Comparison> {
+    let mut total = 0.0;
+    let mut pairs = 0;
+    let mut least = f64::INFINITY;
+    let mut most = f64::NEG_INFINITY;
+    let mut loss_changes = false;
+    for (base, other) in baseline.iter().zip(challenger) {
+        if base.visits == 0 || other.visits == 0 {
+            continue;
+        }
+        let (base, other) = (base.average(), other.average());
+        let difference = other - base;
+        least = least.min(difference);
+        most = most.max(difference);
+        total += difference;
+        pairs += 1;
+        loss_changes |= (base == -f64::from(WIN)) != (other == -f64::from(WIN));
+    }
+    // 將已知局面的估值差保留為一份對照。
+    let prior = margin.clamp(-WIN / 2, WIN / 2);
+    (pairs != 0 && (!requires_consensus || least > 0.0)).then_some(Comparison {
+        branch,
+        gain: (total + f64::from(prior)) / (pairs + 1) as f64,
+        pairs,
+        least,
+        most,
+        loss_changes,
     })
 }
 
@@ -287,7 +421,7 @@ impl Search<'_> {
         plan: &Plan,
         mut rng: SimulationRng,
         mut memories: Vec<HandKnowledge>,
-    ) -> Option<i32> {
+    ) -> Option<TacticalWorld> {
         let events = execute(self.rules, &state, first, &mut rng)?;
         observe(&mut state, &mut memories, events);
         let mut budget = MAX_COMMANDS;
@@ -339,7 +473,7 @@ impl Search<'_> {
             let key = information_set(&state, &actor, &memories[seat])?;
             if !self.nodes.contains_key(&key) {
                 let decision = commands::decision_for_rollout(&state, &actor).ok()?;
-                let scoring = position_scorer(&state, &decision, &memories[seat], self.curve, true);
+                let scoring = position_scorer(&state, &decision, &memories[seat], true);
                 let mut candidates = decision
                     .candidates
                     .iter()
@@ -395,20 +529,34 @@ impl Search<'_> {
             .turn_order
             .iter()
             .position(|player| player == self.player)?;
+        let mut scores = None;
         let reward = match &state.status {
             GameStatus::Finished { conclusion } => match &conclusion.outcome {
                 GameOutcome::Winner(team) if team == self.team => WIN,
                 GameOutcome::Winner(_) => -WIN,
                 GameOutcome::Draw => 0,
             },
-            _ => (position(&state, self.player, &memories[root], self.curve) - self.initial
-                + self.damage_progress.score(&state))
-            .clamp(-WIN / 2, WIN / 2),
+            _ => {
+                let decision = Decision {
+                    player: self.player.clone(),
+                    view: state_for(&state, Viewer::Player(self.player.clone())),
+                    candidates: Vec::new(),
+                };
+                let scoring = position_scorer(&state, &decision, &memories[root], true);
+                // 每項資源只保留一次局面變化，另由終局處理勝負。
+                let breakdown = self.weights.delta(self.initial, scoring.tactical_scores());
+                scores = Some(breakdown);
+                breakdown.total().clamp(-WIN / 2, WIN / 2)
+            }
         };
         for (key, branch) in trace {
             self.nodes.get_mut(&key)?.edges[branch].update(reward);
         }
-        Some(reward)
+        Some(TacticalWorld {
+            scores,
+            reward,
+            lost_before_next_action: reward == -WIN && !completed_next_action,
+        })
     }
 
     fn advance(
@@ -496,24 +644,44 @@ fn observe(state: &mut GameState, memories: &mut [HandKnowledge], events: Vec<Ga
     }
 }
 
-fn position(
-    state: &GameState,
-    player: &PlayerId,
-    knowledge: &HandKnowledge,
-    curve: HandCountCurve,
-) -> i32 {
-    let decision = Decision {
-        player: player.clone(),
-        view: state_for(state, Viewer::Player(player.clone())),
-        candidates: Vec::new(),
-    };
-    position_scorer(state, &decision, knowledge, curve, true).position_value()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::{CardInstanceId, GameSetup};
+
+    fn samples(rewards: [i32; 2]) -> [Edge; 2] {
+        rewards.map(|total| Edge { total, visits: 1 })
+    }
+
+    #[test]
+    fn close_or_disagreeing_samples_get_more_worlds_than_a_clear_result() {
+        let baseline = samples([12, 14]);
+        for (other, expected) in [
+            ([60, 70], 0),
+            ([-60, -70], 0),
+            ([18, 20], MAX_WORLDS - INITIAL_WORLDS),
+            ([57, -21], MAX_WORLDS - INITIAL_WORLDS),
+        ] {
+            let comparison = paired_comparison(1, &baseline, &samples(other), 0, false).unwrap();
+            assert_eq!(comparison.extra_worlds(f64::INFINITY), expected);
+        }
+    }
+
+    #[test]
+    fn incomplete_worlds_and_inconsistent_shield_attacks_are_not_counted() {
+        let baseline = samples([10, 20]);
+        let incomplete = [
+            Edge {
+                total: 22,
+                visits: 1,
+            },
+            Edge::default(),
+        ];
+        let comparison = paired_comparison(1, &baseline, &incomplete, 0, false).unwrap();
+        assert_eq!(comparison.pairs, 1);
+        assert_eq!(comparison.gain, 6.0);
+        assert!(paired_comparison(1, &baseline, &samples([20, 19]), 0, true).is_none());
+    }
 
     #[test]
     fn information_sets_distinguish_remembered_cards_per_seat() {

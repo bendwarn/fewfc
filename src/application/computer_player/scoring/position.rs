@@ -1,14 +1,38 @@
+use super::super::{TacticalScores, TacticalWeights};
 use super::{Scoring, WATCH_FIRE_STATUS};
 use crate::domain::{
     CardInstanceId, DamageTransform, Element, GameOutcome, GameStatus, JianghuStateKind, Phase,
-    PlayerId, StatusOwner,
+    PlayerId, ProfessionId, StatusOwner,
 };
 use crate::public_view::{PublicCardInterpretation, PublicCardRefs};
 use crate::rules::base::attack_resolution::elemental_attack_point_breakdown;
+use crate::rules::jianghu::YANG_AURA_STATUS;
 use crate::rules::pouch::{LURE_PLAYER_STATUS, LURE_SPIRIT_STATUS};
 
 // 看不到牌面時，以三級牌的基礎價值估計。
 pub(super) const UNKNOWN_CARD_VALUE: i32 = 3;
+
+#[derive(Clone, Copy)]
+pub(super) struct ProfessionAssets {
+    abilities: i32,
+    formations: i32,
+    progressions: i32,
+}
+
+impl ProfessionAssets {
+    fn value(self, reserve: i32) -> i32 {
+        let membership =
+            |low, high| 100 * reserve.clamp(low, high).saturating_sub(low) / (high - low);
+        let urgent = 100 - membership(10, 45);
+        let growth = membership(55, 85);
+        let balanced = 100 - urgent - growth;
+        // 危急局面折減後續機會，生命充足時提高陣法與升階的投資價值。
+        let formations = self.formations * (3 * urgent + 5 * balanced + 7 * growth);
+        let progressions = self.progressions * (urgent + 3 * balanced + 5 * growth);
+        let value = 7 * self.abilities + (formations + progressions + 50) / 100;
+        value + 13 * i32::from(value > 0)
+    }
+}
 
 impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     pub(in crate::application::computer_player) fn position_value(&self) -> i32 {
@@ -23,6 +47,39 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     }
 
     pub(super) fn board_value(&self) -> i32 {
+        self.tactical_scores().total()
+    }
+
+    pub(in crate::application::computer_player) fn tactical_weights(&self) -> TacticalWeights {
+        let threat = self.incoming_attack(self.player);
+        let unshielded_threat = if self.shield(self.player) > 0 {
+            0
+        } else {
+            threat
+        };
+        let reserve = ((i64::from(self.hp(self.team)) - i64::from(unshielded_threat)) * 100
+            / i64::from(self.hp_cap(self.team).max(1)))
+        .clamp(0, 100) as i32;
+        let damage = crate::rules::jianghu::poison_damage_per_turn(self.profession_of(self.player));
+        let next_poison_tick_lethal = !self.ally(self.next)
+            && self.poison_turns(self.next) > 0
+            && !(self.status_on(self.next, WATCH_FIRE_STATUS)
+                && !self.status_on(self.next, super::GOLDEN_CICADA_STATUS))
+            && !self.view.spirits.iter().any(|spirit| {
+                spirit.spirit == crate::domain::SpiritKind::Wood
+                    && spirit.power == 6
+                    && !self.ally(&spirit.player)
+                    && !self.status_on(&spirit.player, LURE_SPIRIT_STATUS)
+            })
+            && self.hp(self.opponent) <= damage;
+        TacticalWeights::new(
+            reserve,
+            self.hand_size(self.player),
+            next_poison_tick_lethal,
+        )
+    }
+
+    pub(in crate::application::computer_player) fn tactical_scores(&self) -> TacticalScores {
         // 座次、階段、上回合事實與待選擇事項用來決定可用效果。
         // 選擇與隨機性本身由搜尋結算，公開的持續資源在下列各項計分。
         let initiative = self
@@ -35,17 +92,31 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                     && self.view.pending_choice.is_none()
             })
             .map_or(0, |player| 3 * self.side(player));
-        self.health_value(self.team, self.hp(self.team))
-            - self.health_value(self.opponent, self.hp(self.opponent))
-            + initiative
-            + self.material()
+        let mut scores = self.material();
+        scores.survival += self.health_value(self.team, self.hp(self.team));
+        scores.pressure -= self.health_value(self.opponent, self.hp(self.opponent));
+        for poison in self
+            .view
+            .jianghu_states
+            .iter()
+            .filter(|effect| effect.kind == JianghuStateKind::Poison)
+        {
+            let pressure = self.poison_pressure(&poison.owner, poison.remaining_turns);
+            if self.ally(&poison.owner) {
+                scores.survival -= pressure;
+            } else {
+                scores.pressure += pressure;
+            }
+        }
+        scores.hand += self.remembered_hand_value();
+        scores.investment += self.stars_and_totems();
+        scores.tempo = initiative
             + self.ongoing_turn_denial()
             + self.status_effects()
             + self.prepared_effects()
             + self.delayed_effects()
-            + self.stars_and_totems()
-            + self.environment_balance(self.view.environment)
-            + self.remembered_hand_value()
+            + self.environment_balance(self.view.environment);
+        scores
     }
 
     pub(super) fn side(&self, player: &PlayerId) -> i32 {
@@ -64,7 +135,44 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         &order[(index + order.len() - 1) % order.len()]
     }
 
-    fn material(&self) -> i32 {
+    pub(super) fn profession_value(&self, owner: &PlayerId, id: &ProfessionId) -> i32 {
+        self.profession_value_with_hand(owner, id, &self.visible_hand(owner).0)
+    }
+
+    pub(super) fn profession_value_with_hand(
+        &self,
+        owner: &PlayerId,
+        id: &ProfessionId,
+        hand: &[CardInstanceId],
+    ) -> i32 {
+        let assets = *self
+            .profession_assets
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| {
+                let modules = &self.view.enabled_rule_modules;
+                ProfessionAssets {
+                    abilities: if crate::rules::hero::is_first_tier(id) {
+                        // 五個一階學派的專精是不同打法，依局面計價。
+                        2
+                    } else {
+                        crate::rules::profession::effective_ability_ids(modules, id).len() as i32
+                    },
+                    formations: crate::rules::profession::profession_formation_summaries(
+                        modules, id,
+                    )
+                    .len() as i32,
+                    progressions: crate::rules::profession::progression_count(modules, id) as i32,
+                }
+            });
+        let team = self.team_of(owner);
+        let threat = self.incoming_attack(owner);
+        let hp = self.hp(team).saturating_add(self.shield(owner).min(threat));
+        let reserve = (hp - 2 * threat).saturating_mul(100) / self.hp_cap(team).max(1);
+        assets.value(reserve) + self.profession_opportunity(owner, id, hand, reserve)
+    }
+
+    fn material(&self) -> TacticalScores {
         let hands = self
             .view
             .hands
@@ -73,7 +181,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 let (known, unknown) = self.known_cards(&hand.player, &hand.cards);
                 self.side(&hand.player)
                     * (self.hand_value(&hand.player, &known)
-                        + self.unknown_hand_value(known.len(), unknown as usize))
+                        + self.unknown_hand_value(unknown as usize))
             })
             .sum::<i32>();
         let pouches = self
@@ -83,12 +191,6 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .map(|pouch| {
                 self.side(&pouch.owner) * pouch.card.map_or(16, |card| self.pouch_reserve(card))
             })
-            .sum::<i32>();
-        let shields = self
-            .view
-            .shields
-            .iter()
-            .map(|shield| self.shield_change(&shield.player, 0, shield.value))
             .sum::<i32>();
         let spirits = self
             .view
@@ -104,26 +206,29 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .professions
             .iter()
             .map(|entry| {
-                let abilities = crate::rules::profession::effective_ability_ids(
-                    &self.view.enabled_rule_modules,
-                    &entry.profession,
-                )
-                .len() as i32;
-                self.side(&entry.player) * (i32::from(abilities > 0) * 13 + 7 * abilities.min(3))
+                self.side(&entry.player) * self.profession_value(&entry.player, &entry.profession)
             })
             .sum::<i32>();
-        hands
-            + pouches
-            + shields
-            + spirits
-            + professions
-            + self.draw_supply()
-            + self
-                .view
-                .limited_uses
-                .iter()
-                .map(|usage| self.side(&usage.owner) * 4 * usage.remaining as i32)
-                .sum::<i32>()
+        let limited = self
+            .view
+            .limited_uses
+            .iter()
+            .map(|usage| self.side(&usage.owner) * 4 * usage.remaining as i32)
+            .sum::<i32>();
+        let mut scores = TacticalScores {
+            hand: hands + self.draw_supply(),
+            investment: pouches + spirits + professions + limited,
+            ..TacticalScores::default()
+        };
+        for shield in &self.view.shields {
+            let value = self.shield_change(&shield.player, 0, shield.value);
+            if self.ally(&shield.player) {
+                scores.survival += value;
+            } else {
+                scores.pressure += value;
+            }
+        }
+        scores
     }
 
     pub(super) fn known_cards(
@@ -312,9 +417,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .map(|effect| {
                 self.side(&effect.owner)
                     * match effect.kind {
-                        JianghuStateKind::Poison => {
-                            -self.poison_pressure(&effect.owner, effect.remaining_turns)
-                        }
+                        JianghuStateKind::Poison => 0,
                         JianghuStateKind::SnowTreading => 8,
                         JianghuStateKind::ThousandBlades => 10,
                     }
@@ -334,9 +437,10 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                         "DivineCalculation" => 16,
                         "GaleRain" => -6,
                         "JianghuFanBeyondHeaven" => -(status.value.unwrap_or(20).max(0) * 3 / 2),
-                        "JianghuYangAura" => 6,
+                        YANG_AURA_STATUS => {
+                            self.yang_aura_value(owner, self.elemental_attack_before_reply(owner))
+                        }
                         "JianghuMeteor" => 3 * hand.min(3),
-                        "JianghuDancingYang" if hand >= 3 => 6,
                         super::GOLDEN_CICADA_STATUS => {
                             let incoming = self
                                 .view
@@ -485,12 +589,62 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::computer_player::{Decision, HandCountCurve};
+    use crate::application::computer_player::{Decision, knowledge::HandKnowledge};
     use crate::domain::{
-        CounterEffect, GameSetup, GameState, JianghuState, PlayerStarHistory, PlayerTotem,
-        ScheduledEcho, StarKind, TeamId, TotemKind,
+        CounterEffect, GameSetup, GameState, JIANGHU_MODULE_ID, JianghuState, PlayerSpirit,
+        PlayerStarHistory, PlayerTotem, RuleModuleId, SPIRIT_MODULE_ID, ScheduledEcho, SpiritKind,
+        StarKind, TeamId, TotemKind,
     };
     use crate::public_view::{PublicFlowState, PublicGameState, PublicPouch, Viewer, state_for};
+
+    #[test]
+    fn only_an_unprevented_poison_tick_in_the_next_enemy_turn_triggers_finishing_weights() {
+        let actor = PlayerId::new("first");
+        let enemy = PlayerId::new("second");
+        let setup =
+            GameSetup::two_player(actor.clone(), enemy.clone(), 100).with_rule_modules(vec![
+                RuleModuleId::new(JIANGHU_MODULE_ID),
+                RuleModuleId::new(SPIRIT_MODULE_ID),
+            ]);
+        let mut state = GameState::from_setup(&setup);
+        let team = state.players[1].team.clone();
+        let weights = |state: &GameState| {
+            let decision = Decision {
+                player: actor.clone(),
+                view: state_for(state, Viewer::Player(actor.clone())),
+                candidates: Vec::new(),
+            };
+            super::super::position_scorer(state, &decision, &HandKnowledge::default(), true)
+                .tactical_weights()
+        };
+        let set_enemy_hp = |state: &mut GameState, hp| {
+            state
+                .hp
+                .iter_mut()
+                .find(|entry| entry.team == team)
+                .unwrap()
+                .hp = hp
+        };
+        set_enemy_hp(&mut state, 10);
+        assert!(!weights(&state).next_poison_tick_lethal);
+        state.jianghu_states.push(JianghuState {
+            owner: enemy.clone(),
+            kind: JianghuStateKind::Poison,
+            remaining_turns: 1,
+            expires_on_turn: None,
+            last_resolved_turn: None,
+        });
+        assert!(weights(&state).next_poison_tick_lethal);
+        set_enemy_hp(&mut state, 11);
+        assert!(!weights(&state).next_poison_tick_lethal);
+        set_enemy_hp(&mut state, 10);
+        state.spirits.push(PlayerSpirit {
+            player: enemy,
+            spirit: SpiritKind::Wood,
+            power: 6,
+        });
+        assert!(!weights(&state).next_poison_tick_lethal);
+    }
 
     #[test]
     fn unknown_hand_value_tracks_count_for_both_teams_without_reading_hidden_cards() {
@@ -531,52 +685,6 @@ mod tests {
             .unwrap()
             .push(CardInstanceId::new(10));
         assert_eq!(score(&state), baseline);
-    }
-
-    #[test]
-    fn hand_curves_only_adjust_unseen_cards() {
-        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
-        let mut state = GameState::from_setup(&GameSetup::two_player(
-            player.clone(),
-            opponent.clone(),
-            100,
-        ));
-        let cases = [
-            (HandCountCurve::Linear, [0, 3, 6, 9, 12, 15]),
-            (HandCountCurve::DiminishingReturns, [0, 5, 9, 12, 14, 15]),
-            (HandCountCurve::IncreasingReturns, [0, 1, 3, 6, 10, 15]),
-        ];
-        let score = |state: &GameState, curve, level| {
-            Scoring::new(
-                &Decision {
-                    player: player.clone(),
-                    view: state_for(state, Viewer::Player(player.clone())),
-                    candidates: Vec::new(),
-                },
-                |_| (Element::Fire, level),
-            )
-            .with_hand_curve(curve)
-            .position_value()
-        };
-        for (curve, values) in cases {
-            state.hand_mut(&player).unwrap().clear();
-            state.hand_mut(&opponent).unwrap().clear();
-            let baseline = score(&state, curve, 3);
-            for (count, expected) in values.into_iter().enumerate() {
-                let hand = (1..=count as u64)
-                    .map(CardInstanceId::new)
-                    .collect::<Vec<_>>();
-                *state.hand_mut(&opponent).unwrap() = hand.clone();
-                assert_eq!(baseline - score(&state, curve, 3), expected);
-                state.hand_mut(&opponent).unwrap().clear();
-                *state.hand_mut(&player).unwrap() = hand;
-                assert_eq!(
-                    score(&state, curve, 3),
-                    score(&state, HandCountCurve::Linear, 3)
-                );
-                state.hand_mut(&player).unwrap().clear();
-            }
-        }
     }
 
     #[test]
@@ -653,5 +761,16 @@ mod tests {
             ],
         });
         assert_eq!(delta(&board), -27);
+    }
+
+    #[test]
+    fn profession_development_changes_gradually_with_life_reserve() {
+        let assets = ProfessionAssets {
+            abilities: 2,
+            formations: 2,
+            progressions: 3,
+        };
+        let values = [-10, 10, 30, 50, 70, 85, 100].map(|reserve| assets.value(reserve));
+        assert_eq!(values, [36, 36, 42, 46, 51, 56, 56]);
     }
 }

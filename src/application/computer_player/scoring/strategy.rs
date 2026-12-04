@@ -1,6 +1,6 @@
 use super::{DamageProgress, Scoring, WIN_VALUE, position_scorer};
 use crate::application::computer_player::{
-    Candidate, Decision, HandCountCurve, belief::Belief, commands, knowledge::HandKnowledge,
+    Candidate, Decision, belief::Belief, commands, knowledge::HandKnowledge,
     rollout::SimulationRng, tree,
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
@@ -19,7 +19,6 @@ pub(in crate::application::computer_player) struct Strategy<'a> {
     rules: &'a OfficialRules,
     player: &'a PlayerId,
     knowledge: &'a HandKnowledge,
-    curve: HandCountCurve,
     tactical: bool,
     initial_value: i32,
     damage: DamageProgress<'a>,
@@ -48,7 +47,6 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             rules,
             player: self.player,
             knowledge,
-            curve: self.hand_curve,
             tactical: self.tactical,
             initial_value: self.position_value(),
             damage: self.damage_progress(),
@@ -137,7 +135,7 @@ impl Strategy<'_> {
         known: &HandKnowledge,
     ) -> Option<Vec<GameEvent>> {
         let decision = commands::decision_for_policy(state, actor, false).ok()?;
-        let scorer = position_scorer(state, &decision, known, self.curve, self.tactical);
+        let scorer = position_scorer(state, &decision, known, self.tactical);
         let damage = scorer.damage_progress();
         let mut choices = decision
             .candidates
@@ -161,14 +159,8 @@ impl Strategy<'_> {
                 let score = match result_for(&projected, actor) {
                     Some(terminal) => terminal,
                     None => {
-                        position(
-                            &projected,
-                            actor,
-                            &knowledge,
-                            self.curve,
-                            self.tactical,
-                            prepared,
-                        ) + damage.score(&projected)
+                        position(&projected, actor, &knowledge, self.tactical, prepared)
+                            + damage.score(&projected)
                     }
                 };
                 Some(((score, prior, index), events))
@@ -187,14 +179,7 @@ impl Strategy<'_> {
         let value = if result == Some(0) {
             -self.initial_value
         } else {
-            position(
-                state,
-                self.player,
-                knowledge,
-                self.curve,
-                self.tactical,
-                prepared,
-            ) - self.initial_value
+            position(state, self.player, knowledge, self.tactical, prepared) - self.initial_value
                 + self.damage.score(state)
         };
         (value, result)
@@ -247,7 +232,6 @@ fn position(
     state: &GameState,
     player: &PlayerId,
     knowledge: &HandKnowledge,
-    curve: HandCountCurve,
     tactical: bool,
     prepared: Option<CardInstanceId>,
 ) -> i32 {
@@ -256,7 +240,7 @@ fn position(
         view: state_for(state, Viewer::Player(player.clone())),
         candidates: Vec::new(),
     };
-    let scoring = position_scorer(state, &decision, knowledge, curve, tactical);
+    let scoring = position_scorer(state, &decision, knowledge, tactical);
     scoring.board_value() + prepared.map_or(0, |card| scoring.prepared_draw_value(card))
 }
 
@@ -339,7 +323,7 @@ mod tests {
             matches!(&candidate.command, Command::PerformFormation { formation_id, .. } if formation_id == id)
         }).unwrap();
         let memory = HandKnowledge::default();
-        position_scorer(state, &decision, &memory, HandCountCurve::default(), true)
+        position_scorer(state, &decision, &memory, true)
             .strategy(&rules, state, 0)
             .unwrap()
             .evaluate(candidate)

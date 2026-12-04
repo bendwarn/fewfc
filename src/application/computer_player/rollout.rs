@@ -1,5 +1,5 @@
 use super::{
-    Candidate, Decision, HandCountCurve,
+    Candidate, Decision,
     knowledge::HandKnowledge,
     scoring::{DamageProgress, Scoring, WIN_VALUE, position_scorer},
     search::{Plan, quick_command},
@@ -124,10 +124,9 @@ pub(super) fn choose(
     state: &GameState,
     decision: &Decision,
     knowledge: &HandKnowledge,
-    curve: HandCountCurve,
     plans: &[Plan],
 ) -> Option<usize> {
-    let position = position_value(state, &decision.player, knowledge, curve)?;
+    let position = position_value(state, &decision.player, knowledge)?;
     let best = plans.first()?;
     if !best.complete || (best.estimate - position).abs() >= WIN_VALUE / 2 {
         return None;
@@ -167,7 +166,7 @@ pub(super) fn choose(
         None
     };
     let seed = public_seed(decision);
-    let scoring = position_scorer(state, decision, knowledge, curve, false);
+    let scoring = position_scorer(state, decision, knowledge, false);
     let damage_progress = scoring.damage_progress();
     let sample = |index, sample_number| {
         let mut rng = SimulationRng(seed.wrapping_add(sample_number as u64));
@@ -182,7 +181,6 @@ pub(super) fn choose(
                 position,
                 &damage_progress,
                 knowledge.clone(),
-                curve,
             ),
             None => Some(
                 plan.estimate
@@ -345,26 +343,24 @@ fn simulate(
     initial_value: i32,
     damage_progress: &DamageProgress<'_>,
     mut knowledge: HandKnowledge,
-    curve: HandCountCurve,
 ) -> Option<i32> {
     for command in &plan.commands {
         let events = rules.decide_command(&state, command.clone()).ok()?;
         knowledge.observe(player, &events);
         apply_events(&mut state, events);
     }
-    settle(rules, &mut state, rng, player, &mut knowledge, curve)?;
+    settle(rules, &mut state, rng, player, &mut knowledge)?;
     if state.status == GameStatus::InProgress {
         let reply = quick_command(
             rules,
             &state,
             state.current_player()?,
             &HandKnowledge::default(),
-            curve,
         )?;
         let events = rules.decide_command(&state, reply).ok()?;
         knowledge.observe(player, &events);
         apply_events(&mut state, events);
-        settle(rules, &mut state, rng, player, &mut knowledge, curve)?;
+        settle(rules, &mut state, rng, player, &mut knowledge)?;
     }
     match &state.status {
         GameStatus::Finished { conclusion } => {
@@ -375,7 +371,7 @@ fn simulate(
                 GameOutcome::Draw => 0,
             })
         }
-        _ => position_value(&state, player, &knowledge, curve)
+        _ => position_value(&state, player, &knowledge)
             .map(|value| value + damage_progress.score(&state)),
     }
 }
@@ -386,7 +382,6 @@ fn settle(
     rng: &mut SimulationRng,
     player: &PlayerId,
     knowledge: &mut HandKnowledge,
-    curve: HandCountCurve,
 ) -> Option<()> {
     for _ in 0..MAX_AUTOMATIC_STEPS {
         let events = if let Some(request) = &state.pending_randomness {
@@ -409,7 +404,7 @@ fn settle(
             } else {
                 &empty
             };
-            let command = quick_command(rules, state, &choice.player, available, curve)?;
+            let command = quick_command(rules, state, &choice.player, available)?;
             rules.decide_command(state, command).ok()?
         } else if matches!(state.status, GameStatus::Finished { .. })
             || state.phase == Phase::ActiveEffects
@@ -433,18 +428,13 @@ fn apply_events(state: &mut GameState, events: Vec<GameEvent>) {
     }
 }
 
-fn position_value(
-    state: &GameState,
-    player: &PlayerId,
-    knowledge: &HandKnowledge,
-    curve: HandCountCurve,
-) -> Option<i32> {
+fn position_value(state: &GameState, player: &PlayerId, knowledge: &HandKnowledge) -> Option<i32> {
     let decision = Decision {
         player: player.clone(),
         view: state_for(state, Viewer::Player(player.clone())),
         candidates: Vec::new(),
     };
-    Some(position_scorer(state, &decision, knowledge, curve, false).position_value())
+    Some(position_scorer(state, &decision, knowledge, false).position_value())
 }
 
 pub(super) fn public_seed(decision: &Decision) -> u64 {
@@ -603,10 +593,17 @@ mod tests {
                 0,
                 &damage_progress,
                 HandKnowledge::default(),
-                HandCountCurve::default(),
             )
             .unwrap()
         };
         assert_eq!(run(sampled), run(sampled_altered));
+        let memories = vec![HandKnowledge::default(); state.turn_order.len()];
+        let choose = |state| {
+            super::super::search::choose(state, &player, &memories)
+                .unwrap()
+                .candidate
+                .command
+        };
+        assert_eq!(choose(state), choose(&altered));
     }
 }

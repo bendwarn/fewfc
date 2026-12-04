@@ -636,14 +636,14 @@ fn profession_change_matches(
     }
 }
 
-fn is_first_tier(profession: &ProfessionId) -> bool {
+pub(crate) fn is_first_tier(profession: &ProfessionId) -> bool {
     matches!(
         profession.as_str(),
         WARRIOR_ID | SEEKER_ID | MESMER_ID | MAGE_ID | WINDWALKER_ID
     )
 }
 
-fn is_second_tier(profession: &ProfessionId) -> bool {
+pub(crate) fn is_second_tier(profession: &ProfessionId) -> bool {
     matches!(
         profession.as_str(),
         WAR_GOD_ID | EXPOUNDER_ID | SPIRIT_MESMER_ID | MAGE_GUIDE_ID | SHADOW_WALKER_ID

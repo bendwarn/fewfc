@@ -7,83 +7,44 @@ mod knowledge;
 mod rollout;
 mod scoring;
 mod search;
+mod tactics;
 mod tree;
 pub use commands::{Candidate, Decision, decision_for};
 pub use scoring::score;
-
-/// 未知手牌張數的估值曲線，已見牌面依實際內容計分。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HandCountCurve {
-    #[default]
-    Linear,
-    DiminishingReturns,
-    IncreasingReturns,
-}
-
-impl HandCountCurve {
-    fn adjustment(self, count: usize) -> i32 {
-        let table = match self {
-            Self::Linear => return 0,
-            Self::DiminishingReturns => [0, 2, 3, 3, 2, 0],
-            Self::IncreasingReturns => [0, -2, -3, -3, -2, 0],
-        };
-        table[count.min(5)]
-    }
-
-    fn delta(self, before: usize, after: usize) -> i32 {
-        self.adjustment(after) - self.adjustment(before)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ComputerPolicy {
-    Original,
-    #[default]
-    Lookahead,
-}
+pub use tactics::{TacticalScores, TacticalTrace, TacticalWeights};
 
 pub struct ComputerDecision {
     pub candidate: Candidate,
     pub main_actions: usize,
     pub rollouts: usize,
     pub simulated_gain: i32,
+    pub avoidable_loss_worlds: usize,
+    pub tactical_trace: Option<TacticalTrace>,
 }
 
 pub fn choose_command(state: &GameState, player: &PlayerId) -> Result<Command, String> {
     let memories = vec![knowledge::HandKnowledge::default(); state.turn_order.len()];
-    search::choose(
-        state,
-        player,
-        &memories,
-        HandCountCurve::default(),
-        ComputerPolicy::default(),
-    )
-    .map(|decision| decision.candidate.command)
+    search::choose(state, player, &memories).map(|decision| decision.candidate.command)
 }
 
 pub(crate) fn choose_record_command(
     record: &GameRecord,
     player: &PlayerId,
 ) -> Result<Command, String> {
-    choose_record_candidate(record, player, HandCountCurve::default())
-        .map(|candidate| candidate.command)
+    choose_record_candidate(record, player).map(|candidate| candidate.command)
 }
 
-/// 用指定的手牌張數權重選招，並保留執行時需要的可信隨機性資訊。
+/// 用對局紀錄選招，並保留執行時需要的可信隨機性資訊。
 pub fn choose_record_candidate(
     record: &GameRecord,
     player: &PlayerId,
-    curve: HandCountCurve,
 ) -> Result<Candidate, String> {
-    analyze_record_candidate(record, player, curve, ComputerPolicy::default())
-        .map(|decision| decision.candidate)
+    analyze_record_candidate(record, player).map(|decision| decision.candidate)
 }
 
 pub fn analyze_record_candidate(
     record: &GameRecord,
     player: &PlayerId,
-    curve: HandCountCurve,
-    policy: ComputerPolicy,
 ) -> Result<ComputerDecision, String> {
     let state = record.state();
     let mut public = knowledge::HandKnowledge::default();
@@ -97,5 +58,5 @@ pub fn analyze_record_candidate(
     let mut own = knowledge::HandKnowledge::default();
     own.observe(player, record.events());
     memories[seat] = own;
-    search::choose(state, player, &memories, curve, policy)
+    search::choose(state, player, &memories)
 }

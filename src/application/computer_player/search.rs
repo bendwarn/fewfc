@@ -1,6 +1,6 @@
 use super::{
-    Candidate, ComputerDecision, ComputerPolicy, Decision, HandCountCurve, commands,
-    knowledge::HandKnowledge, rollout, scoring::position_scorer, tree,
+    Candidate, ComputerDecision, Decision, commands, knowledge::HandKnowledge, rollout,
+    scoring::position_scorer, tree,
 };
 use crate::application::apply_event;
 use crate::domain::{
@@ -11,12 +11,21 @@ use crate::rules::{
     ImmediateEffect, MainPhaseCommandRole, OfficialRules, ProfessionAbilityEffect, RuleConsequence,
 };
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 const EFFECT_DEPTH: usize = 2;
 const ROOT_BRANCHES_PER_KIND: usize = 2;
 const CHILD_BRANCHES_PER_KIND: usize = 1;
 const TERMINAL_VALUE: i32 = 100_000;
 const ROOT_ACTIONS: usize = 3;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum EffectKind<'a> {
+    ProfessionAbility(&'a str),
+    SpiritSkill,
+    SecretStrategy,
+    DiscardRetrieval,
+}
 
 pub(super) struct Plan {
     pub estimate: i32,
@@ -39,8 +48,6 @@ pub(super) fn choose(
     state: &GameState,
     player: &PlayerId,
     memories: &[HandKnowledge],
-    curve: HandCountCurve,
-    policy: ComputerPolicy,
 ) -> Result<ComputerDecision, String> {
     let seat = state
         .turn_order
@@ -48,7 +55,6 @@ pub(super) fn choose(
         .position(|seat| seat == player)
         .ok_or("電腦席位不在座次中")?;
     let knowledge = &memories[seat];
-    let tactical = policy == ComputerPolicy::Lookahead;
     let decision = commands::decision_for_policy(state, player, false)?;
     let depth = if state.phase == Phase::ActiveEffects || decision.view.pending_choice.is_some() {
         EFFECT_DEPTH
@@ -61,23 +67,20 @@ pub(super) fn choose(
         state,
         &decision,
         knowledge,
-        curve,
         depth,
         ROOT_ACTIONS,
-        tactical,
+        true,
     )?;
-    let mut analysis = None;
-    let index = if depth > 0 && decision.view.pending_choice.is_none() {
-        if tactical {
-            analysis = tree::choose(&rules, state, &decision, memories, curve, &plans);
-        }
-        analysis
+    let (index, analysis) = if depth > 0 && decision.view.pending_choice.is_none() {
+        let analysis = tree::choose(&rules, state, &decision, memories, &plans);
+        let index = analysis
             .as_ref()
             .map(|result| result.plan)
-            .or_else(|| rollout::choose(&rules, state, &decision, knowledge, curve, &plans))
-            .unwrap_or(0)
+            .or_else(|| rollout::choose(&rules, state, &decision, knowledge, &plans))
+            .unwrap_or(0);
+        (index, analysis)
     } else {
-        0
+        (0, None)
     };
     let command = plans
         .get(index)
@@ -101,6 +104,10 @@ pub(super) fn choose(
         main_actions,
         rollouts: analysis.as_ref().map_or(0, |result| result.rollouts),
         simulated_gain: analysis.as_ref().map_or(0, |result| result.gain),
+        avoidable_loss_worlds: analysis
+            .as_ref()
+            .map_or(0, |result| result.avoidable_loss_worlds),
+        tactical_trace: analysis.map(|result| result.tactical_trace),
     })
 }
 
@@ -109,10 +116,9 @@ pub(super) fn quick_command(
     state: &GameState,
     player: &PlayerId,
     knowledge: &HandKnowledge,
-    curve: HandCountCurve,
 ) -> Option<Command> {
     let decision = commands::decision_for_policy(state, player, false).ok()?;
-    plans(rules, state, &decision, knowledge, curve, 0, 1, false)
+    plans(rules, state, &decision, knowledge, 0, 1, false)
         .ok()?
         .into_iter()
         .next()?
@@ -126,12 +132,14 @@ fn plans(
     state: &GameState,
     decision: &Decision,
     knowledge: &HandKnowledge,
-    curve: HandCountCurve,
     depth: usize,
     main_limit: usize,
     tactical: bool,
 ) -> Result<Vec<Plan>, String> {
-    let scoring = position_scorer(state, decision, knowledge, curve, tactical);
+    if decision.candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scoring = position_scorer(state, decision, knowledge, tactical);
     let position = scoring.position_value();
     let strategy = (depth == EFFECT_DEPTH)
         .then(|| scoring.strategy(rules, state, rollout::public_seed(decision)))
@@ -147,8 +155,8 @@ fn plans(
                 && let Some(projected) = project_effect(state, candidate, &events)
             {
                 // 每個改牌選項先查看能接的主行動，再決定哪些值得深入搜尋。
-                let next = commands::decision_for_policy(&projected, &decision.player, false)?;
-                let next_plan = plans(rules, &projected, &next, knowledge, curve, 0, 1, tactical)?;
+                let next = commands::decision_for_continuation(&projected, &decision.player)?;
+                let next_plan = plans(rules, &projected, &next, knowledge, 0, 1, tactical)?;
                 if let Some(plan) = next_plan.first() {
                     return Ok((plan.estimate - position, index, candidate, None));
                 }
@@ -191,8 +199,9 @@ fn plans(
         return Ok(selection);
     }
 
-    // 固定每種效果的分支數，避免同一能力的大量選牌組合擠掉其他戰術。
-    let mut expanded = [0; 4];
+    // 職業發動能力各自保留選牌預算，再用接續行動的估值選出各能力的代表方案。
+    let mut expanded = HashMap::<_, usize>::new();
+    let mut profession_plans = HashMap::<_, usize>::new();
     let limit = if depth == EFFECT_DEPTH {
         ROOT_BRANCHES_PER_KIND
     } else {
@@ -202,7 +211,8 @@ fn plans(
         let Some(kind) = effect_kind(candidate) else {
             continue;
         };
-        if expanded[kind] >= limit {
+        let visits = expanded.entry(kind).or_default();
+        if *visits >= limit {
             continue;
         }
         let Some(events) = validate(rules, state, candidate)? else {
@@ -221,7 +231,7 @@ fn plans(
         }) {
             continue;
         }
-        expanded[kind] += 1;
+        *visits += 1;
         let projected = project_effect(state, candidate, &events);
         let mut plan = if let Some(projected) = projected {
             match &projected.status {
@@ -236,23 +246,33 @@ fn plans(
                     complete: true,
                 },
                 _ => {
-                    let next = commands::decision_for_policy(&projected, &decision.player, false)?;
+                    // 假設效果造成無接招的分支時，讓其他合法方案繼續參與比較。
+                    let next = commands::decision_for_continuation(&projected, &decision.player)?;
                     let mut updated = knowledge.clone();
                     updated.observe(&decision.player, &events);
-                    let Some(mut plan) = plans(
-                        rules,
-                        &projected,
-                        &next,
-                        &updated,
-                        curve,
-                        depth - 1,
-                        1,
-                        tactical,
-                    )?
-                    .into_iter()
-                    .next() else {
+                    let Some(mut plan) =
+                        plans(rules, &projected, &next, &updated, depth - 1, 1, tactical)?
+                            .into_iter()
+                            .next()
+                    else {
                         continue;
                     };
+                    // 接續的單一主行動已確定時，只有符合抽牌條件才保留舞陽訣方案。
+                    if kind
+                        == EffectKind::ProfessionAbility(crate::rules::jianghu::DANCING_YANG_ART)
+                        && plan.complete
+                        && let [command] = plan.commands.as_slice()
+                        && !matches!(
+                            command,
+                            Command::PerformFormation { formation_id, cards, .. }
+                                | Command::PerformFormationWithTrustedRandomness { formation_id, cards, .. }
+                                if crate::rules::jianghu::dancing_yang_adds_draw(
+                                    &projected, &decision.player, formation_id, cards,
+                                )
+                        )
+                    {
+                        continue;
+                    }
                     plan.estimate += scoring.damage_progress().score(&projected);
                     plan
                 }
@@ -280,6 +300,15 @@ fn plans(
         };
         plan.estimate -= 1;
         plan.commands.insert(0, candidate.command.clone());
+        if let EffectKind::ProfessionAbility(ability) = kind {
+            if let Some(&index) = profession_plans.get(ability) {
+                if plan.estimate > selection[index].estimate {
+                    selection[index] = plan;
+                }
+                continue;
+            }
+            profession_plans.insert(ability, selection.len());
+        }
         selection.push(plan);
     }
     selection.sort_by_key(|plan| Reverse(plan.estimate));
@@ -301,15 +330,17 @@ fn validate(
     }
 }
 
-fn effect_kind(candidate: &Candidate) -> Option<usize> {
+fn effect_kind(candidate: &Candidate) -> Option<EffectKind<'_>> {
     if candidate.role != Some(MainPhaseCommandRole::ActiveEffect) {
         return None;
     }
-    match candidate.command {
-        Command::ActivateProfessionAbility { .. } => Some(0),
-        Command::UseSpiritSkill { .. } => Some(1),
-        Command::TriggerSecretStrategy { .. } => Some(2),
-        Command::RetrievePreviousTurnDiscard { .. } => Some(3),
+    match &candidate.command {
+        Command::ActivateProfessionAbility { ability_id, .. } => {
+            Some(EffectKind::ProfessionAbility(ability_id))
+        }
+        Command::UseSpiritSkill { .. } => Some(EffectKind::SpiritSkill),
+        Command::TriggerSecretStrategy { .. } => Some(EffectKind::SecretStrategy),
+        Command::RetrievePreviousTurnDiscard { .. } => Some(EffectKind::DiscardRetrieval),
         _ => None,
     }
 }

@@ -72,6 +72,139 @@ fn set_profession(state: &mut GameState, player: &str, profession: &str) {
     });
 }
 
+#[test]
+fn computer_can_choose_each_school_enabled_by_metal_water_and_earth_threes() {
+    let p1 = PlayerId::new("p1");
+    for (environment, physical_threat, expected) in [
+        (None, true, "warrior"),
+        (None, false, "mesmer"),
+        (Some(Element::Metal), false, "windwalker"),
+    ] {
+        let mut game = game_state(&[HERO_SCHOOLS_MODULE_ID, FIVE_DIRECTIONS_LEGEND_MODULE_ID]);
+        let own = cards(
+            &game,
+            &[
+                (Element::Metal, 3),
+                (Element::Water, 3),
+                (Element::Earth, 3),
+            ],
+        );
+        let enemy = if physical_threat {
+            cards(&game, &[(Element::Metal, 4), (Element::Metal, 5)])
+        } else {
+            Vec::new()
+        };
+        game.deck = game
+            .card_instances
+            .iter()
+            .map(|card| card.instance)
+            .filter(|card| !own.contains(card) && !enemy.contains(card))
+            .collect();
+        game.exposed_foreign_cards = enemy.clone();
+        set_hand(&mut game, "p1", own.clone());
+        set_hand(&mut game, "p2", enemy);
+        game.turn_number = 11;
+        game.environment = environment;
+        game.hp[1].hp = 185;
+        for (profession, &card) in ["warrior", "mesmer", "windwalker"].into_iter().zip(&own) {
+            assert!(
+                handle_command(
+                    &game,
+                    Command::ChangeProfession {
+                        player: p1.clone(),
+                        profession: ProfessionId::new(profession),
+                        cards: vec![card],
+                    }
+                )
+                .is_ok()
+            );
+        }
+        let choice = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+        assert!(
+            matches!(&choice, Command::ChangeProfession { profession, .. }
+            if profession.as_str() == expected),
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn computer_considers_legendary_followups_when_the_remaining_deck_supports_them() {
+    let p1 = PlayerId::new("p1");
+    for (profession, ranks, elements, enemy, hp, shield, environment) in [
+        (
+            "immortal",
+            5,
+            [
+                Element::Metal,
+                Element::Wood,
+                Element::Water,
+                Element::Earth,
+                Element::Earth,
+            ],
+            vec![],
+            90,
+            0,
+            Some(Element::Metal),
+        ),
+        (
+            "saint",
+            4,
+            [
+                Element::Metal,
+                Element::Wood,
+                Element::Water,
+                Element::Earth,
+                Element::Earth,
+            ],
+            vec![(Element::Wood, 1), (Element::Water, 3), (Element::Fire, 1)],
+            35,
+            95,
+            None,
+        ),
+    ] {
+        let mut game = game_state(&[HERO_SCHOOLS_MODULE_ID, FIVE_DIRECTIONS_LEGEND_MODULE_ID]);
+        let own = cards(&game, &elements.map(|element| (element, ranks)));
+        let opponent = cards(&game, &enemy);
+        game.deck = game
+            .card_instances
+            .iter()
+            .map(|card| card.instance)
+            .filter(|card| !own.contains(card) && !opponent.contains(card))
+            .collect();
+        game.exposed_foreign_cards = opponent.clone();
+        set_hand(&mut game, "p1", own.clone());
+        set_hand(&mut game, "p2", opponent);
+        set_profession(&mut game, "p1", "mage-guide");
+        game.turn_number = 11;
+        game.hp[0].hp = 190;
+        game.hp[1].hp = hp;
+        game.shields[1].value = shield;
+        game.environment = environment;
+        let transition = Command::ChangeProfession {
+            player: p1.clone(),
+            profession: ProfessionId::new(profession),
+            cards: own[2..].to_vec(),
+        };
+
+        for depleted in [false, true] {
+            if depleted {
+                let deck = std::mem::take(&mut game.deck);
+                (game.deck, game.discard) = deck
+                    .into_iter()
+                    .partition(|&card| game.card_def(card).unwrap().level.value() == ranks);
+            }
+            assert!(handle_command(&game, transition.clone()).is_ok());
+            let choice = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+            assert_eq!(
+                matches!(&choice, Command::ChangeProfession { profession: chosen, .. } if chosen.as_str() == profession),
+                depleted,
+                "{choice:?}",
+            );
+        }
+    }
+}
+
 fn give_temporary_profession_ability_loss(state: &mut GameState, player: &str) {
     let player = PlayerId::new(player);
     state.statuses.push(StatusEffect {

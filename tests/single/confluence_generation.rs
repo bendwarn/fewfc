@@ -275,6 +275,50 @@ fn set_residual(state: &mut GameState, card: CardInstanceId) {
 }
 
 #[test]
+fn computer_keeps_searching_when_a_tuning_projection_has_no_continuation() {
+    use fewfc::application::computer_player::{choose_command, decision_for};
+    use fewfc::domain::{POUCH_MODULE_ID, PlayerPouch, SecretStrategy, SecretStrategyDecision};
+
+    let player = PlayerId::new("p2");
+    let mut game = state(true);
+    game.enabled_rule_modules
+        .push(RuleModuleId::new(SPIRIT_MODULE_ID));
+    game.enabled_rule_modules
+        .push(RuleModuleId::new(POUCH_MODULE_ID));
+    let [fire, cost, wood, water, pouch, residual] =
+        [105, 88, 78, 91, 76, 2].map(CardInstanceId::new);
+    set_hand(&mut game, vec![fire, cost, wood, water]);
+    set_residual(&mut game, residual);
+    game.professions.push(PlayerProfession {
+        player: player.clone(),
+        profession: ProfessionId::new("confluence:tuner"),
+    });
+    game.pouches.push(PlayerPouch {
+        owner: player.clone(),
+        card: pouch,
+        known_by: vec![player.clone()],
+    });
+
+    let mut projected = game.clone();
+    let tune = confluence_ability(&player, "confluence:tuning", &[cost.as_u64()]);
+    let steal = Command::TriggerSecretStrategy {
+        player: player.clone(),
+        decision: SecretStrategyDecision::NoInput {
+            source_card: pouch,
+            strategy: SecretStrategy::StealTheBeam,
+        },
+    };
+    for command in [tune, steal] {
+        for event in handle_command(&projected, command).unwrap() {
+            apply_event(&mut projected, &event);
+        }
+    }
+    assert!(decision_for(&projected, &player).is_err());
+    let selected = choose_command(&game, &player).unwrap();
+    handle_command(&game, selected).unwrap();
+}
+
+#[test]
 fn clear_wind_reveals_once_then_waits_for_a_destination_choice() {
     let p1 = PlayerId::new("p1");
     let p2 = PlayerId::new("p2");

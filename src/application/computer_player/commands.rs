@@ -103,7 +103,11 @@ pub(super) fn decision_for_policy(
     player: &PlayerId,
     exhaustive: bool,
 ) -> Check<Decision> {
-    decide(state, player, exhaustive, false)
+    require_candidates(decide(state, player, exhaustive, false)?)
+}
+
+pub(super) fn decision_for_continuation(state: &GameState, player: &PlayerId) -> Check<Decision> {
+    decide(state, player, false, false)
 }
 
 pub(super) fn decision_for_rollout(state: &GameState, player: &PlayerId) -> Check<Decision> {
@@ -116,9 +120,16 @@ pub(super) fn decision_for_rollout(state: &GameState, player: &PlayerId) -> Chec
                 .any(|candidate| candidate.role == Some(MainPhaseCommandRole::Action))
         })
     {
-        return decide(state, player, false, false);
+        return decision_for_policy(state, player, false);
     }
-    reduced
+    reduced.and_then(require_candidates)
+}
+
+fn require_candidates(decision: Decision) -> Check<Decision> {
+    if decision.candidates.is_empty() {
+        return Err("可決策的局面沒有完整命令".into());
+    }
+    Ok(decision)
 }
 
 fn decide(
@@ -229,9 +240,6 @@ fn decide(
         }
         candidates
     };
-    if candidates.is_empty() {
-        return Err("可決策的局面沒有完整命令".into());
-    }
     Ok(Decision {
         player: player.clone(),
         view,

@@ -442,6 +442,17 @@ fn computer_ranks_fire_interpretations_by_the_attack_they_enable() {
 }
 
 #[test]
+fn computer_can_choose_when_water_spirit_lookahead_empties_a_hand() {
+    use fewfc::application::computer_player::choose_record_candidate;
+
+    let p1 = PlayerId::new("p1");
+    let mut record = charged_spirit_record(Element::Water, 3, &[], &[]);
+    let candidate = choose_record_candidate(&record, &p1).unwrap();
+    record.handle(candidate.command).unwrap();
+    play::assert_replay(&record);
+}
+
+#[test]
 fn water_skills_move_cards_and_add_turn_draw_bonus() {
     let p1 = PlayerId::new("p1");
     let selected = CardInstanceId::new(55);

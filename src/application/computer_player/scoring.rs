@@ -1,9 +1,10 @@
-use super::{Candidate, Decision, HandCountCurve, knowledge::HandKnowledge};
+use super::{Candidate, Decision, belief::Belief, knowledge::HandKnowledge};
 use crate::domain::{
     CardInstanceId, ChainPouchDecision, ChoiceAnswer, Command, DamageTransform, Element,
     FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameState, PendingChoiceKind, PendingResolution, PlayerId,
-    STAR_MODULE_ID, SecretStrategy, SecretStrategyDecision, SecretStrategyEnvironmentOperation,
-    SecretStrategyStarOperation, SpiritKind, StatusDuration, StatusOwner, TeamId,
+    ProfessionId, STAR_MODULE_ID, SecretStrategy, SecretStrategyDecision,
+    SecretStrategyEnvironmentOperation, SecretStrategyStarOperation, SpiritKind, StatusDuration,
+    StatusOwner, TeamId,
 };
 use crate::public_view::{
     PublicCardRefs, PublicGameState, PublicPendingChoice, PublicPendingChoicePresentation,
@@ -15,13 +16,16 @@ use crate::rules::pouch::{GOLDEN_CICADA_STATUS, WATCH_FIRE_STATUS};
 use crate::rules::{
     ActionAttackCategory, ActionCost, AttackCategory, AttackPlanDef, ConsequenceCertainty,
     DelayedEffect, EffectAmount, EffectFormula, EffectPlan, FormationEffect, FormationRegistry,
-    ImmediateEffect, ProfessionAbilityEffect, RuleConsequence, RuleException, SpiritSkillEffect,
+    ImmediateEffect, OfficialRules, ProfessionAbilityEffect, RuleConsequence, RuleException,
+    SpiritSkillEffect,
 };
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 
 mod combat;
 mod hand;
 mod position;
+mod profession;
 mod strategy;
 
 pub(super) use combat::DamageProgress;
@@ -43,7 +47,6 @@ pub(super) fn position_scorer<'a>(
     state: &'a GameState,
     decision: &'a Decision,
     knowledge: &'a HandKnowledge,
-    curve: HandCountCurve,
     tactical: bool,
 ) -> Scoring<'a, impl Fn(CardInstanceId) -> (Element, i32) + 'a> {
     let scoring = Scoring::new(decision, |card| {
@@ -51,8 +54,7 @@ pub(super) fn position_scorer<'a>(
         (definition.element, definition.level.value() as i32)
     })
     .with_state(state)
-    .with_knowledge(knowledge)
-    .with_hand_curve(curve);
+    .with_knowledge(knowledge);
     if tactical {
         scoring.with_tactics()
     } else {
@@ -69,11 +71,13 @@ pub(super) struct Scoring<'a, F> {
     opponent: &'a TeamId,
     state: Option<&'a GameState>,
     knowledge: Option<&'a HandKnowledge>,
-    hand_curve: HandCountCurve,
     tactical: bool,
     card_def: F,
     formations: OnceCell<FormationRegistry>,
     incoming_attacks: OnceCell<Vec<i32>>,
+    profession_assets: RefCell<HashMap<ProfessionId, position::ProfessionAssets>>,
+    belief: OnceCell<Option<Belief>>,
+    posterior_hands: RefCell<HashMap<PlayerId, Vec<hand::HandComposition>>>,
 }
 
 impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
@@ -108,11 +112,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             opponent,
             state: None,
             knowledge: None,
-            hand_curve: HandCountCurve::default(),
             tactical: false,
             card_def,
             formations: OnceCell::new(),
             incoming_attacks: OnceCell::new(),
+            profession_assets: RefCell::new(HashMap::new()),
+            belief: OnceCell::new(),
+            posterior_hands: RefCell::new(HashMap::new()),
         }
     }
 
@@ -121,13 +127,23 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         self
     }
 
-    pub(super) fn with_knowledge(mut self, knowledge: &'a HandKnowledge) -> Self {
-        self.knowledge = Some(knowledge);
-        self
+    fn visible_belief(&self) -> Option<&Belief> {
+        self.belief
+            .get_or_init(|| {
+                let empty = HandKnowledge::default();
+                Belief::new(
+                    self.state?,
+                    self.view,
+                    self.player,
+                    self.knowledge.unwrap_or(&empty),
+                    &OfficialRules::new(),
+                )
+            })
+            .as_ref()
     }
 
-    pub(super) fn with_hand_curve(mut self, hand_curve: HandCountCurve) -> Self {
-        self.hand_curve = hand_curve;
+    pub(super) fn with_knowledge(mut self, knowledge: &'a HandKnowledge) -> Self {
+        self.knowledge = Some(knowledge);
         self
     }
 
@@ -386,31 +402,12 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             } => {
                 self.consequences(candidate, cards, formation_id)
                     + self.summoning_star_value(formation_id)
+                    + self.formation_preparation_value(formation_id, cards)
                     - self.hand_payment(cards)
             }
             Command::ChangeProfession {
                 profession, cards, ..
-            } => {
-                let ability_count = |profession| {
-                    crate::rules::profession::effective_ability_ids(
-                        &self.view.enabled_rule_modules,
-                        profession,
-                    )
-                    .len() as i32
-                };
-                let prior = self
-                    .view
-                    .professions
-                    .iter()
-                    .find(|entry| &entry.player == self.player)
-                    .map_or(0, |entry| ability_count(&entry.profession));
-                let gain = ability_count(profession) - prior;
-                if gain > 0 {
-                    16 + 9 * gain.min(3) - self.hand_payment(cards)
-                } else {
-                    -self.hand_payment(cards)
-                }
-            }
+            } => self.profession_change_value(profession, cards) - self.hand_payment(cards),
             Command::ActivateProfessionAbility { cards, .. } => {
                 self.consequences(candidate, cards, "")
             }
@@ -673,13 +670,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                                 .max_by_key(|&card| self.level(card))
                                 .map_or(0, |card| self.hand_transfer_value(self.next, cards, card))
                         } else {
-                            (if self.ally(self.next) {
+                            if self.ally(self.next) {
                                 0
                             } else {
                                 2 * position::UNKNOWN_CARD_VALUE
-                            }) + self.unknown_hand_value(known.len(), unknown as usize)
-                                - self.unknown_hand_value(known.len(), unknown as usize - 1)
-                                - position::UNKNOWN_CARD_VALUE
+                            }
                         }
                     } else {
                         0
@@ -788,10 +783,16 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 CARD_VALUE + 6
             }
             CreateVirtualFormationCard { .. } => 14,
-            ApplyYangAura | PrepareMeteorEffect => 22,
-            PrepareFormationDrawBonus
-            | PrepareCardWithLevelBonus { .. }
-            | PrepareCardAtDeclaredLevel => 12,
+            ApplyYangAura => {
+                if self.status_on(self.player, crate::rules::jianghu::YANG_AURA_STATUS) {
+                    0
+                } else {
+                    self.yang_aura_value(self.player, None)
+                }
+            }
+            PrepareMeteorEffect => 22,
+            PrepareFormationDrawBonus => 0,
+            PrepareCardWithLevelBonus { .. } | PrepareCardAtDeclaredLevel => 12,
             RetrievePreviousPlayerDiscardForProfessionUse | RetrievePreviousPlayerDiscard => 12,
             ApplyShuffleRecovery => self.recovery(12),
         }
@@ -935,13 +936,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             } else {
                 value
             };
-            let expected_unknown_lost = (lost * unknown / self.hand_size(target)) as usize;
-            -self.side(target)
-                * (average * lost
-                    + self.hand_curve.delta(
-                        known.len() + unknown as usize - expected_unknown_lost,
-                        known.len() + unknown as usize,
-                    ))
+            -self.side(target) * average * lost
         };
         match formation {
             "radiance" => {
@@ -1243,25 +1238,24 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn poison_added(&self, target: &PlayerId, turns: u32) -> i32 {
-        let ongoing = self
-            .view
-            .jianghu_states
-            .iter()
-            .find(|state| {
-                &state.owner == target && state.kind == crate::domain::JianghuStateKind::Poison
-            })
-            .map_or(0, |state| state.remaining_turns);
+        let ongoing = self.poison_turns(target);
         -self.side(target)
-            * (self.poison_pressure(target, ongoing + turns)
+            * (self.poison_pressure(target, ongoing.saturating_add(turns))
                 - self.poison_pressure(target, ongoing))
     }
 
     fn poison_pressure(&self, target: &PlayerId, turns: u32) -> i32 {
-        let poison_saint = self.view.professions.iter().any(|entry| {
-            &entry.player == self.previous_before(target)
-                && entry.profession.as_str() == crate::rules::jianghu::POISON_SAINT_ID
-        });
-        let damage = if poison_saint { 15 } else { 10 };
+        let source = self.profession_of(self.previous_before(target));
+        self.poison_pressure_from(target, turns, source)
+    }
+
+    fn poison_pressure_from(
+        &self,
+        target: &PlayerId,
+        turns: u32,
+        source: Option<&ProfessionId>,
+    ) -> i32 {
+        let damage = crate::rules::jianghu::poison_damage_per_turn(source) as u64;
         // 尚未結算的扣血折半計價。已扣的生命由局面差反映。
         let team = self.team_of(target);
         let total = (damage * u64::from(turns)).min(self.hp(team).max(0) as u64) as i32;
@@ -1359,6 +1353,17 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 let team = self.team_of(self.previous);
                 return self.side(self.previous) * self.health_change(team, points);
             }
+            if shield == 0
+                && self.state.is_some_and(|state| {
+                    crate::rules::jianghu::halves_incoming_damage(
+                        state,
+                        self.previous,
+                        &AttackCategory::Elemental(element),
+                    )
+                })
+            {
+                points = (points + 1) / 2;
+            }
         }
         if shield > 0 {
             // 防護罩承受整次攻擊，破盾後的剩餘攻擊點數也不扣生命。
@@ -1412,6 +1417,33 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             AttackCategory::Elemental(element) => Some(element),
             AttackCategory::Physical | AttackCategory::Special => None,
         }
+    }
+
+    fn formation_preparation_value(&self, formation: &str, cards: &[CardInstanceId]) -> i32 {
+        use crate::rules::jianghu::{YANG_AURA_STATUS, dancing_yang_adds_draw};
+
+        let aura = if self.status_on(self.player, YANG_AURA_STATUS)
+            && let Some(element) = self.attack_element(formation)
+        {
+            self.yang_aura_value(self.player, Some(element))
+                - self.yang_aura_value(self.player, self.elemental_attack_before_reply(self.player))
+        } else {
+            0
+        };
+        let draw = if let Some(state) = self.state
+            && dancing_yang_adds_draw(state, self.player, formation, cards)
+        {
+            let kept = (self.hand_size(self.player) as usize).saturating_sub(cards.len());
+            let scheduled = state
+                .turn_draw_bonus_by_player
+                .get(self.player)
+                .copied()
+                .unwrap_or(0);
+            self.extra_draw_value(self.player, kept + scheduled, 1)
+        } else {
+            0
+        };
+        aura + draw
     }
 
     fn recovery(&self, amount: i32) -> i32 {

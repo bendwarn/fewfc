@@ -10,7 +10,7 @@ use crate::domain::{
 };
 use crate::rules::{
     AttackCategory, AttackPlanDef, DamageTarget, EffectPlan, PointFormula,
-    formation_resolved_on_previous_turn, official_formation_registry, sacred_beast_element, star,
+    official_formation_registry, sacred_beast_element, star,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -887,12 +887,24 @@ pub(crate) fn elemental_attack_point_breakdown(
 }
 
 fn previous_formation_element(state: &GameState, player: &PlayerId) -> Option<Element> {
-    let formation_id = formation_resolved_on_previous_turn(state, player)?.effective_effect_id();
+    resolved_formation_element(state, player, state.turn_number.checked_sub(1)?)
+}
+
+pub(crate) fn resolved_formation_element(
+    state: &GameState,
+    player: &PlayerId,
+    turn: u64,
+) -> Option<Element> {
+    let formation = state.last_formation_by_player.get(player)?;
+    if formation.resolved_turn != turn {
+        return None;
+    }
+    let formation_id = formation.effective_effect_id();
     if formation_id == crate::rules::totem::SOUTH {
         return state
             .last_elemental_attack_by_player
             .get(player)
-            .filter(|attack| attack.resolved_turn + 1 == state.turn_number)
+            .filter(|attack| attack.resolved_turn == turn)
             .map(|attack| attack.element);
     }
     let registry = official_formation_registry(&state.enabled_rule_modules);

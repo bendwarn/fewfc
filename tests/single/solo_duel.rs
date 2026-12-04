@@ -13,8 +13,6 @@ type Check<T> = Result<T, String>;
 
 #[path = "solo_duel/commands.rs"]
 mod commands;
-#[path = "../../examples/hand_curve_experiment/trusted_command.rs"]
-mod trusted_command;
 use commands::validate_offer_set;
 
 fn check<T>(result: Result<T, impl Debug>) -> Check<T> {

@@ -826,6 +826,39 @@ fn dancing_yang_uses_the_attack_attribute_and_formation_card_count() {
     }
 }
 
+#[test]
+fn computer_uses_dancing_yang_when_its_fire_attack_earns_an_extra_draw() {
+    let mut game = state();
+    let p1 = PlayerId::new("p1");
+    set_profession(&mut game, "p1", "jianghu:qi-grandmaster");
+    let hand = cards(&game, &[(Element::Fire, 5); 3]);
+    game.deck.retain(|card| !hand.contains(card));
+    set_hand(&mut game, "p1", hand);
+    set_hand(&mut game, "p2", Vec::new());
+    game.environment = Some(Element::Fire);
+    game.turn_number = 11;
+    game.hp[1].hp = 170;
+
+    let activate = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+    assert!(matches!(
+        &activate,
+        Command::ActivateProfessionAbility { ability_id, .. }
+            if ability_id == "jianghu:dancing-yang-art"
+    ));
+    for event in handle_command(&game, activate).unwrap() {
+        apply_event(&mut game, &event);
+    }
+    let attack = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+    assert!(matches!(
+        &attack,
+        Command::PerformFormation { formation_id, .. } if formation_id == "triple-fire"
+    ));
+    for event in handle_command(&game, attack).unwrap() {
+        apply_event(&mut game, &event);
+    }
+    assert_eq!(game.turn_draw_bonus_by_player.get(&p1), Some(&1));
+}
+
 fn jianghu_setup() -> fewfc::domain::GameSetup {
     play::setup(
         2,

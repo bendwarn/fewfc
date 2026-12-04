@@ -12,6 +12,9 @@ use crate::rules::{
 };
 use crate::rules::{ProfessionAbilityEffect, ProfessionChangeCandidate, SubmittedCardFacts};
 
+pub(crate) const YANG_AURA_STATUS: &str = "JianghuYangAura";
+pub(crate) const DANCING_YANG_ART: &str = "jianghu:dancing-yang-art";
+
 pub(crate) const LONE_WANDERER_ID: &str = "jianghu:lone-wanderer";
 pub(crate) const SWORDSMAN_ID: &str = "jianghu:swordsman";
 pub(crate) const SWORD_SAGE_ID: &str = "jianghu:sword-sage";
@@ -402,7 +405,7 @@ pub(crate) fn halves_incoming_damage(
         return false;
     }
     state.statuses.iter().any(|status| {
-        status.owner == StatusOwner::Player(player.clone()) && status.kind == "JianghuYangAura"
+        status.owner == StatusOwner::Player(player.clone()) && status.kind == YANG_AURA_STATUS
     })
 }
 
@@ -494,10 +497,7 @@ pub(crate) fn post_attack_events(
             );
         }
     }
-    if state.statuses.iter().any(|status| {
-        status.owner == StatusOwner::Player(player.clone()) && status.kind == "JianghuDancingYang"
-    }) && is_wood_or_fire_attack_with_at_least_three_cards(state, formation_id, used_cards)
-    {
+    if dancing_yang_adds_draw(state, player, formation_id, used_cards) {
         events.push(turn_draw_bonus_event(state, player));
     }
     if is_meteor_active(state, player) {
@@ -695,14 +695,7 @@ pub(crate) fn turn_end_events(
     }) {
         let previous =
             TurnOrderTargets::new(state).player_target(player, RulePlayerTarget::PreviousPlayer)?;
-        let damage = if state
-            .profession_for(&previous)
-            .is_some_and(|profession| profession.as_str() == POISON_SAINT_ID)
-        {
-            15
-        } else {
-            10
-        };
+        let damage = poison_damage_per_turn(state.profession_for(&previous));
         let team = TurnOrderTargets::new(state).team_of(player)?;
         let mut effect = hp.begin_formation_effect();
         let hp_change = effect.plan(
@@ -739,6 +732,14 @@ pub(crate) fn turn_end_events(
     Ok(None)
 }
 
+pub(crate) fn poison_damage_per_turn(source: Option<&ProfessionId>) -> i32 {
+    if source.is_some_and(|profession| profession.as_str() == POISON_SAINT_ID) {
+        15
+    } else {
+        10
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivatedAbility {
     HeavenlyYangAura,
@@ -770,7 +771,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
         Some(match id {
             "jianghu:heavenly-yang-aura" => ActivatedAbility::HeavenlyYangAura,
             "jianghu:blazing-yang-art" => ActivatedAbility::BlazingYangArt,
-            "jianghu:dancing-yang-art" => ActivatedAbility::DancingYangArt,
+            DANCING_YANG_ART => ActivatedAbility::DancingYangArt,
             "jianghu:azure-cloud-step" => ActivatedAbility::AzureCloudStep,
             "jianghu:meteor-step" => ActivatedAbility::MeteorStep,
             _ => return None,
@@ -781,7 +782,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
         match kind {
             ActivatedAbility::HeavenlyYangAura => "jianghu:heavenly-yang-aura",
             ActivatedAbility::BlazingYangArt => "jianghu:blazing-yang-art",
-            ActivatedAbility::DancingYangArt => "jianghu:dancing-yang-art",
+            ActivatedAbility::DancingYangArt => DANCING_YANG_ART,
             ActivatedAbility::AzureCloudStep => "jianghu:azure-cloud-step",
             ActivatedAbility::MeteorStep => "jianghu:meteor-step",
         }
@@ -887,7 +888,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
                     status: StatusEffect {
                         id: format!("jianghu-heavenly-yang-aura-{}", state.turn_number),
                         owner: StatusOwner::Player(player.clone()),
-                        kind: "JianghuYangAura".to_string(),
+                        kind: YANG_AURA_STATUS.to_string(),
                         value: None,
                         duration: StatusDuration::UntilTurnStart {
                             player: player.clone(),
@@ -1086,12 +1087,14 @@ fn is_meteor_active(state: &GameState, player: &PlayerId) -> bool {
     })
 }
 
-fn is_wood_or_fire_attack_with_at_least_three_cards(
+pub(crate) fn dancing_yang_adds_draw(
     state: &GameState,
+    player: &PlayerId,
     formation_id: &str,
     used_cards: &[CardInstanceId],
 ) -> bool {
-    if used_cards.len() < 3 {
+    if used_cards.len() < 3 || !crate::rules::pouch::has_status(state, player, "JianghuDancingYang")
+    {
         return false;
     }
     let registry = official_formation_registry(&state.enabled_rule_modules);
@@ -1271,7 +1274,7 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
             &[QI_CULTIVATOR_ID],
             &[
                 "jianghu:divine-yang-aura",
-                "jianghu:dancing-yang-art",
+                DANCING_YANG_ART,
                 "jianghu:extreme-yang-force",
             ],
         ),
@@ -1321,7 +1324,7 @@ pub(crate) fn effective_ability_summaries(
             }
             "jianghu:pure-yang-force" => Some("純陽勁：五流歸一及其複製效果點數＋１５"),
             "jianghu:divine-yang-aura" => Some("神陽罡：天陽罡不需亮牌且常駐"),
-            "jianghu:dancing-yang-art" => Some("舞陽訣：木／火牌三張以上攻擊時抽牌＋１"),
+            DANCING_YANG_ART => Some("舞陽訣：木／火牌三張以上攻擊時抽牌＋１"),
             "jianghu:extreme-yang-force" => {
                 Some("極陽勁：五流歸一先破上家護盾，其他玩家無法行動１回合")
             }
@@ -1386,6 +1389,15 @@ pub(crate) fn validate_profession_change(
     }
 }
 
+pub(crate) fn first_tier_prerequisites(target: &ProfessionId) -> &[&'static str] {
+    match target.as_str() {
+        SWORDSMAN_ID | QI_CULTIVATOR_ID | INK_SEEKER_ID | POISONER_ID => {
+            &[crate::rules::hero::FIRST_WANDERER_ID, LONE_WANDERER_ID]
+        }
+        _ => &[],
+    }
+}
+
 fn profession_change_matches(
     state: &GameState,
     player: &PlayerId,
@@ -1393,12 +1405,8 @@ fn profession_change_matches(
     facts: &[SubmittedCardFacts],
 ) -> bool {
     let current = state.profession_for(player);
-    let first_or_lone = current.is_some_and(|profession| {
-        matches!(
-            profession.as_str(),
-            crate::rules::hero::FIRST_WANDERER_ID | LONE_WANDERER_ID
-        )
-    });
+    let first_or_lone = current
+        .is_some_and(|profession| first_tier_prerequisites(target).contains(&profession.as_str()));
     match target.as_str() {
         LONE_WANDERER_ID => facts.len() == 1 && facts[0].level == 3,
         SWORDSMAN_ID => {

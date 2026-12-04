@@ -168,6 +168,20 @@ pub(crate) fn effective_ability_ids(
     effective_ability_ids_in_catalog(&catalog(enabled_modules), id)
 }
 
+pub(crate) fn progression_count(enabled_modules: &[RuleModuleId], id: &ProfessionId) -> usize {
+    catalog(enabled_modules)
+        .iter()
+        .filter(|entry| {
+            entry.parents.contains(id)
+                || crate::rules::jianghu::first_tier_prerequisites(&entry.id).contains(&id.as_str())
+                || (matches!(
+                    entry.id.as_str(),
+                    crate::rules::hero::IMMORTAL_ID | crate::rules::hero::SAINT_ID
+                ) && crate::rules::hero::is_second_tier(id))
+        })
+        .count()
+}
+
 pub(crate) fn effective_ability_summaries(
     enabled_modules: &[RuleModuleId],
     id: &ProfessionId,

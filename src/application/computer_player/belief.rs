@@ -1,8 +1,8 @@
 use super::{knowledge::HandKnowledge, rollout::SimulationRng};
 use crate::domain::{
-    CardDefId, CardInstanceDef, CardInstanceId, CardOrigin, EffectiveCardLevel, FormationAreaState,
-    FormationInArea, GameState, PassiveTriggerTiming, PendingChoiceKind, PendingResolution,
-    PlayerId,
+    CardDefId, CardInstanceDef, CardInstanceId, CardOrigin, EffectiveCardLevel, Element,
+    FormationAreaState, FormationInArea, GameState, PassiveTriggerTiming, PendingChoiceKind,
+    PendingResolution, PlayerId,
 };
 use crate::public_view::{
     PublicCardInterpretation, PublicCardRefs, PublicGameState, PublicPendingChoice,
@@ -326,6 +326,97 @@ impl Belief {
             }
         }
         Some(world)
+    }
+
+    pub(super) fn hand_samples(
+        &self,
+        player: &PlayerId,
+        rng: &mut SimulationRng,
+        count: usize,
+    ) -> Option<Vec<Vec<(Element, i32)>>> {
+        let hand = self
+            .slots
+            .iter()
+            .find(|slot| matches!(&slot.zone, Zone::Hand(owner) if owner == player))?;
+        let faces = |cards: &[CardInstanceId]| {
+            cards
+                .iter()
+                .map(|&card| {
+                    let definition = self.base.card_def(card)?;
+                    Some((definition.element, definition.level.value() as i32))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.pool == hand.pool && matches!(slot.zone, Zone::Cover(_)))
+        {
+            // 暗陣的合法牌型會限制同牌池中的手牌，沿用完整的世界取樣。
+            return Some(
+                (0..count)
+                    .filter_map(|_| {
+                        let world = self.sample(rng)?;
+                        faces(world.hand(player)?)
+                    })
+                    .collect(),
+            );
+        }
+        let mut pool = self.pools.get(&hand.pool)?.clone();
+        let known = hand.cards.iter().copied().flatten().collect::<Vec<_>>();
+        let unknown = hand.cards.len() - known.len();
+        if unknown <= 1 {
+            // 只剩一張未知牌時，可直接考慮牌池中所有同樣可能的牌。
+            return if unknown == 0 {
+                Some(vec![faces(&known)?])
+            } else {
+                pool.into_iter()
+                    .map(|card| {
+                        let mut cards = known.clone();
+                        cards.push(card);
+                        faces(&cards)
+                    })
+                    .collect()
+            };
+        }
+        (0..count)
+            .map(|_| {
+                // 其餘未開牌位可交換，直接從剩餘牌池取樣，不需要重建整個對局。
+                rng.shuffle_prefix(&mut pool, unknown);
+                let mut cards = known.clone();
+                cards.extend_from_slice(pool.get(..unknown)?);
+                faces(&cards)
+            })
+            .collect()
+    }
+
+    pub(super) fn deck_pool(&self, player: &PlayerId) -> Option<Vec<(Element, i32)>> {
+        let deck = self.slots.iter().find(|slot| match &slot.zone {
+            Zone::SharedDeck => true,
+            Zone::Deck(owner) => owner == player,
+            _ => false,
+        })?;
+        let unknown = deck.cards.iter().any(Option::is_none);
+        if unknown
+            && (deck.cards.iter().any(Option::is_some)
+                || self
+                    .slots
+                    .iter()
+                    .any(|slot| slot.pool == deck.pool && matches!(slot.zone, Zone::Cover(_))))
+        {
+            return None;
+        }
+        let remaining = self.pools.get(&deck.pool)?;
+        deck.cards
+            .iter()
+            .copied()
+            .flatten()
+            .chain(remaining.iter().copied().filter(|_| unknown))
+            .map(|card| {
+                let definition = self.base.card_def(card)?;
+                Some((definition.element, definition.level.value() as i32))
+            })
+            .collect()
     }
 
     fn sample_cover(

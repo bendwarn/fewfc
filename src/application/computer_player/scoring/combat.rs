@@ -234,7 +234,7 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
                     }
                     SpiritSkillEffect::IncreaseTurnDraw { amount } => self.extra_draw_value(
                         owner,
-                        self.hand_size(owner).saturating_sub(1) as usize,
+                        (self.hand_size(owner) as usize).saturating_sub(1),
                         amount as usize,
                     ),
                     SpiritSkillEffect::InterpretSelectedCardLevel => {

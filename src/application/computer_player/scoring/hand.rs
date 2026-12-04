@@ -1,8 +1,11 @@
 use super::{Scoring, position::UNKNOWN_CARD_VALUE};
+use crate::application::computer_player::rollout::SimulationRng;
 use crate::domain::{
-    CardInstanceId, DamageTransform, Element, FIVE_DIRECTIONS_LEGEND_MODULE_ID, PlayerId,
+    CardInstanceId, DamageTransform, Element, FIVE_DIRECTIONS_LEGEND_MODULE_ID, Phase, PlayerId,
 };
-use crate::rules::base::attack_resolution::elemental_attack_point_breakdown;
+use crate::rules::base::attack_resolution::{
+    elemental_attack_point_breakdown, resolved_formation_element,
+};
 
 pub(super) const ELEMENTS: [Element; 5] = [
     Element::Wood,
@@ -13,7 +16,7 @@ pub(super) const ELEMENTS: [Element; 5] = [
 ];
 
 #[derive(Default)]
-struct HandComposition {
+pub(super) struct HandComposition {
     levels: [[i32; 3]; 5],
     material: i32,
 }
@@ -22,8 +25,9 @@ struct HandComposition {
 mod tests {
     use super::*;
     use crate::application::computer_player::Decision;
-    use crate::domain::{GameSetup, GameState};
-    use crate::public_view::{Viewer, state_for};
+    use crate::domain::{GameSetup, GameState, LastFormationUse};
+    use crate::public_view::{PublicCardRefs, Viewer, state_for};
+    use crate::rules::OfficialRules;
 
     #[test]
     fn keeping_the_card_that_completes_a_formation_depends_on_the_position() {
@@ -57,10 +61,113 @@ mod tests {
         let (make_trio, keep_higher_card) = draw_scores(&state);
         assert!(keep_higher_card > make_trio);
     }
+
+    #[test]
+    fn yang_aura_loses_value_when_the_next_player_has_an_elemental_counter() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let mut state = GameState::from_setup(&GameSetup::two_player(
+            player.clone(),
+            opponent.clone(),
+            100,
+        ));
+        let [matching, counter] = [1, 2].map(CardInstanceId::new);
+        for (formation, element, counter_element) in [
+            ("wood-strike", Element::Wood, Element::Metal),
+            ("fire-strike", Element::Fire, Element::Water),
+        ] {
+            let value = |state: &GameState| {
+                let mut view = state_for(state, Viewer::Player(player.clone()));
+                view.hands
+                    .iter_mut()
+                    .find(|hand| hand.player == opponent)
+                    .unwrap()
+                    .cards = PublicCardRefs::Known(vec![matching, counter]);
+                let decision = Decision {
+                    player: player.clone(),
+                    view,
+                    candidates: Vec::new(),
+                };
+                let scoring = Scoring::new(&decision, |card| {
+                    if card == matching {
+                        (element, 5)
+                    } else {
+                        (counter_element, 1)
+                    }
+                })
+                .with_state(state);
+                scoring.yang_aura_value(&player, scoring.elemental_attack_before_reply(&player))
+            };
+            state.last_formation_by_player.clear();
+            assert!(value(&state) > 0);
+            state.last_formation_by_player.insert(
+                player.clone(),
+                LastFormationUse {
+                    formation_id: formation.to_string(),
+                    resolved_effect_id: formation.to_string(),
+                    used_cards: Vec::new(),
+                    resolved_turn: state.turn_number,
+                },
+            );
+            assert_eq!(value(&state), 0);
+        }
+    }
+
+    #[test]
+    fn yang_aura_uses_public_discards_to_update_the_threat_of_one_unknown_card() {
+        let [player, opponent] = ["p1", "p2"].map(PlayerId::new);
+        let duel = GameSetup::two_player(player.clone(), opponent.clone(), 200);
+        let setup = OfficialRules::new()
+            .configure_game(duel.players, duel.turn_order, Vec::new())
+            .unwrap();
+        let mut state = GameState::from_setup(&setup);
+        let card = |element| {
+            state
+                .card_instances
+                .iter()
+                .find(|card| state.card_def(card.instance).unwrap().element == element)
+                .unwrap()
+                .instance
+        };
+        let fire = card(Element::Fire);
+        let metal = card(Element::Metal);
+        state.discard = state
+            .card_instances
+            .iter()
+            .map(|card| card.instance)
+            .filter(|&card| card != fire && card != metal)
+            .collect();
+        let value = |state: &GameState| {
+            let decision = Decision {
+                player: player.clone(),
+                view: state_for(state, Viewer::Player(player.clone())),
+                candidates: Vec::new(),
+            };
+            Scoring::new(&decision, |card| {
+                let definition = state.card_def(card).unwrap();
+                (definition.element, definition.level.value() as i32)
+            })
+            .with_state(state)
+            .yang_aura_value(&player, None)
+        };
+        state.deck = vec![metal];
+        state.hand_mut(&opponent).unwrap().push(fire);
+        let unknown = value(&state);
+
+        state.deck = vec![fire];
+        *state.hand_mut(&opponent).unwrap() = vec![metal];
+        assert_eq!(value(&state), unknown);
+        state.deck.clear();
+        state.discard.push(fire);
+        assert_eq!(value(&state), 0);
+
+        *state.discard.last_mut().unwrap() = metal;
+        *state.hand_mut(&opponent).unwrap() = vec![fire];
+        assert_eq!(value(&state), 2 * unknown);
+    }
 }
 
 impl HandComposition {
-    fn new(cards: impl Iterator<Item = (Element, i32)>) -> Self {
+    pub(super) fn new(cards: impl Iterator<Item = (Element, i32)>) -> Self {
         let mut hand = Self::default();
         for (element, level) in cards {
             hand.material += level;
@@ -76,7 +183,7 @@ impl HandComposition {
     }
 
     // 用基礎陣形的牌型預估後續機會。實際出牌仍以規則引擎的可用行動為準。
-    fn attacks(&self) -> impl Iterator<Item = (Option<Element>, i32)> + '_ {
+    pub(super) fn attacks(&self) -> impl Iterator<Item = (Option<Element>, i32)> + '_ {
         ELEMENTS
             .into_iter()
             .zip(&self.levels)
@@ -103,7 +210,7 @@ impl HandComposition {
             .unwrap_or(0)
     }
 
-    fn generating_recovery(&self) -> i32 {
+    pub(super) fn generating_recovery(&self) -> i32 {
         (0..5)
             .filter_map(|start| {
                 let levels = [0, 1, 2].map(|offset| self.levels[(start + offset) % 5][0]);
@@ -128,31 +235,34 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             })
     }
 
-    fn estimated_attack_points(&self, element: Option<Element>, points: i32) -> i32 {
+    pub(super) fn estimated_attack_points(
+        &self,
+        element: Option<Element>,
+        points: i32,
+        previous_attack: Option<Element>,
+    ) -> i32 {
         let environment = self.view.environment.filter(|_| {
             self.view
                 .enabled_rule_modules
                 .iter()
                 .any(|module| module.as_str() == FIVE_DIRECTIONS_LEGEND_MODULE_ID)
         });
-        match (element, environment) {
-            (Some(element), Some(environment)) => {
-                let attack = elemental_attack_point_breakdown(
-                    element,
-                    points,
-                    None,
-                    Some(environment),
-                    false,
-                    false,
-                    false,
-                );
-                if attack.damage_transform == DamageTransform::HealTarget {
-                    0
-                } else {
-                    attack.final_amount
-                }
-            }
-            _ => points,
+        let Some(element) = element else {
+            return points;
+        };
+        let attack = elemental_attack_point_breakdown(
+            element,
+            points,
+            previous_attack,
+            environment,
+            false,
+            false,
+            false,
+        );
+        if attack.damage_transform == DamageTransform::HealTarget {
+            0
+        } else {
+            attack.final_amount
         }
     }
 
@@ -161,7 +271,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         let hand = HandComposition::new(cards.iter().copied().map(&self.card_def));
         let visible_attack = hand
             .attacks()
-            .map(|(element, points)| self.estimated_attack_points(element, points))
+            .map(|(element, points)| self.estimated_attack_points(element, points, None))
             .max()
             .unwrap_or(0);
         let unseen_attack = if unknown == 0 {
@@ -170,6 +280,96 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             7 + 2 * (unknown - 1)
         };
         visible_attack.max(unseen_attack)
+    }
+
+    pub(super) fn elemental_attack_before_reply(&self, owner: &PlayerId) -> Option<Element> {
+        let state = self.state?;
+        let current = state.current_player()?;
+        let turn = if current == owner {
+            state.turn_number
+        } else if current == self.next_after(owner) {
+            state.turn_number.checked_sub(1)?
+        } else {
+            return None;
+        };
+        resolved_formation_element(state, owner, turn)
+    }
+
+    pub(super) fn yang_aura_value(
+        &self,
+        owner: &PlayerId,
+        previous_attack: Option<Element>,
+    ) -> i32 {
+        let attacker = self.next_after(owner);
+        let team = self.team_of(owner);
+        if self.team_of(attacker) == team
+            || self.shield(owner) > 0
+            || self.status_on(owner, crate::rules::pouch::LURE_PLAYER_STATUS)
+            || self.status_on(attacker, "CannotAct")
+            || self.attack_prevented(attacker)
+            || (self.view.current_player.as_ref() == Some(attacker)
+                && !matches!(self.view.phase, Phase::TurnStart | Phase::ActiveEffects))
+        {
+            return 0;
+        }
+
+        let reply = |element: Option<Element>, points: i32| {
+            let damage = self.estimated_attack_points(element, points, previous_attack);
+            let reduced = if matches!(element, Some(Element::Wood | Element::Fire)) {
+                (damage + 1) / 2
+            } else {
+                damage
+            };
+            (damage, reduced)
+        };
+        let (cards, unknown) = self.visible_hand(attacker);
+        let hand = HandComposition::new(cards.iter().copied().map(&self.card_def));
+        let strongest_reply = |hand: &HandComposition| {
+            hand.attacks()
+                .map(|(element, points)| reply(element, points))
+                .fold((0, 0), |(best, best_with_aura), (damage, reduced)| {
+                    (best.max(damage), best_with_aura.max(reduced))
+                })
+        };
+        let saved =
+            |damage, reduced| self.health_loss(team, damage) - self.health_loss(team, reduced);
+        let (known, known_with_aura) = strongest_reply(&hand);
+        if unknown == 0 {
+            return saved(known, known_with_aura);
+        }
+
+        let mut posterior = self.posterior_hands.borrow_mut();
+        let replies = posterior.entry(attacker.clone()).or_insert_with(|| {
+            self.visible_belief()
+                .and_then(|belief| {
+                    belief.hand_samples(attacker, &mut SimulationRng(self.view.turn_number), 16)
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|cards| HandComposition::new(cards.into_iter()))
+                .collect()
+        });
+        if !replies.is_empty() {
+            return replies
+                .iter()
+                .map(|hand| {
+                    let (damage, reduced) = strongest_reply(hand);
+                    saved(damage, reduced)
+                })
+                .sum::<i32>()
+                / replies.len() as i32;
+        }
+
+        // 無法重建完整牌池時，仍用可見牌與手牌張數估計五行。
+        let unseen_attack = 7 + 2 * (unknown - 1);
+        ELEMENTS
+            .into_iter()
+            .map(|element| {
+                let (damage, reduced) = reply(Some(element), unseen_attack);
+                saved(known.max(damage), known_with_aura.max(reduced))
+            })
+            .sum::<i32>()
+            / ELEMENTS.len() as i32
     }
 
     pub(in crate::application::computer_player) fn hand_value(
@@ -188,7 +388,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 .into_iter()
                 .zip(&hand.levels)
                 .filter(|(element, levels)| {
-                    levels[0] > 0 && self.estimated_attack_points(Some(*element), levels[0] + 4) > 0
+                    levels[0] > 0
+                        && self.estimated_attack_points(Some(*element), levels[0] + 4, None) > 0
                 })
                 .count()
                 .saturating_sub(1) as i32
@@ -200,7 +401,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             let shield = self.shield(target);
             hand.attacks()
                 .map(|(element, points)| {
-                    let points = self.estimated_attack_points(element, points);
+                    let points = self.estimated_attack_points(element, points, None);
                     if shield > 0 {
                         let wear = if element.is_none() {
                             2 * points
@@ -222,8 +423,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         hand.material + alternatives + attack.max(recovery).max(hand.near_attack())
     }
 
-    pub(super) fn unknown_hand_value(&self, known: usize, unknown: usize) -> i32 {
-        UNKNOWN_CARD_VALUE * unknown as i32 + self.hand_curve.delta(known, known + unknown)
+    pub(super) fn unknown_hand_value(&self, unknown: usize) -> i32 {
+        UNKNOWN_CARD_VALUE * unknown as i32
     }
 
     pub(super) fn extra_draw_value(

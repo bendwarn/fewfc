@@ -2,10 +2,11 @@
 
 此資料夾是本機議題追蹤器，記錄 GitHub 議題 #1–#22 完成後，源自 `docs/rules-engine-decisions.md` 的後續工作。
 
-## Open Local Issues
-
 ## Completed Local Issues
 
+- [#81 Calibrate fuzzy weights through paired games](081-calibrate-computer-player-fuzzy-weights.md)
+- [#80 Evaluate Computer Player decisions by tactical purpose](080-score-computer-player-tactical-purposes.md)
+- [#79 Adapt the Computer Player’s paired search budget](079-adapt-computer-player-search-budget.md)
 - [#78 Manage Durable Object Lifecycle with Wrangler Exports](078-manage-durable-object-lifecycle-with-exports.md)
 - [#77 Retain and surface Player Notifications](077-retain-and-surface-player-notifications.md)
 - [#76 Deepen Secret Strategy Decisions](076-deepen-secret-strategy-decisions.md)
