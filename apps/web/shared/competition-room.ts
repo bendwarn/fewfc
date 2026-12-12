@@ -13,6 +13,7 @@ import type {
   GameResultMode,
   TrustedGameResult,
   CompetitionOperationName,
+  MatchResult,
   JsonValue,
   PublicCompetitionSuccess,
 } from './competition'
@@ -371,7 +372,7 @@ export function isCompetitionRoomAnnounceRoundRequest(value: unknown): value is 
       'competitionId', 'stageId', 'roundNumber', 'callerUserId', 'commandId',
       'expectedRevision', 'trustedTimeMs', 'roundStartMs', 'refereeAssignments',
     ]) || !roundReleaseReadIdentity(value)
-      || !roundReleaseId(value.commandId) || !roundReleaseRevision(value.expectedRevision)
+      || !roundReleaseId(value.commandId) || !positiveSafeInteger(value.expectedRevision)
       || !roundReleaseEpoch(value.trustedTimeMs)
       || competitionRoundReadyCutoffMs(value.roundStartMs) === null
       || !roundReleaseArray(value.refereeAssignments)) return false
@@ -415,7 +416,7 @@ export function isCompetitionRoomInitialGameStartedRequest(
       'competitionId', 'matchId', 'callerUserId', 'commandId', 'expectedMatchRevision', 'evidence',
     ]) && roundReleaseId(value.competitionId) && roundReleaseId(value.matchId)
       && roundReleaseId(value.callerUserId) && roundReleaseId(value.commandId)
-      && roundReleaseRevision(value.expectedMatchRevision)
+      && positiveSafeInteger(value.expectedMatchRevision)
       && roundReleaseInitialEvidence(value.evidence)
       && value.competitionId === value.evidence.bindingRef.roundRef.competitionId
       && value.matchId === value.evidence.bindingRef.matchId
@@ -441,7 +442,7 @@ export function isCompetitionRoomRoundPublication(value: unknown): value is Comp
       'roundRef', 'roundStartMs', 'publicationVersion', 'status', 'releaseDecisionId', 'requiresReferee', 'rooms',
     ]) || !isCompetitionRoundRef(value.roundRef)
       || competitionRoundReadyCutoffMs(value.roundStartMs) === null
-      || !roundReleaseRevision(value.publicationVersion)
+      || !positiveSafeInteger(value.publicationVersion)
       || typeof value.status !== 'string'
       || !['materializing', 'released', 'quiescing', 'retired'].includes(value.status)
       || typeof value.requiresReferee !== 'boolean'
@@ -476,7 +477,7 @@ export function isCompetitionRoomRoundPublicationReadValue(
   try {
     return isCompetitionRoomRoundPublicationReadRequest(expected)
       && roundReleaseRecord(value, ['competitionId', 'revision', 'publication'])
-      && value.competitionId === expected.competitionId && roundReleaseRevision(value.revision)
+      && value.competitionId === expected.competitionId && positiveSafeInteger(value.revision)
       && (value.publication === null || (isCompetitionRoomRoundPublication(value.publication)
         && roundReleasePublicationIdentity(value.publication, expected)))
   } catch {
@@ -492,7 +493,7 @@ export function isCompetitionRoomAnnounceRoundValue(
     return isCompetitionRoomAnnounceRoundRequest(expected)
       && roundReleaseRecord(value, ['competitionId', 'revision', 'commandId', 'idempotent', 'publication'])
       && value.competitionId === expected.competitionId && value.commandId === expected.commandId
-      && roundReleaseRevision(value.revision) && value.revision === expected.expectedRevision + 1
+      && positiveSafeInteger(value.revision) && value.revision === expected.expectedRevision + 1
       && typeof value.idempotent === 'boolean' && isCompetitionRoomRoundPublication(value.publication)
       && roundReleasePublicationIdentity(value.publication, expected)
       && value.publication.roundStartMs === expected.roundStartMs
@@ -532,7 +533,7 @@ function roundReleaseId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value === value.trim()
 }
 
-function roundReleaseRevision(value: unknown): value is number {
+function positiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
@@ -715,6 +716,81 @@ export interface CompetitionRoomParticipantGameReadValue {
 export type CompetitionRoomParticipantGameReadResult =
   CompetitionRoomResult<CompetitionRoomParticipantGameReadValue>
 
+export interface CompetitionForfeitCommand {
+  commandId: string
+  expectedMatchRevision: number
+  loserId: string
+  reason: string
+}
+
+export type CompetitionForfeitRequest = CompetitionRoomMatchClockReadRequest & CompetitionForfeitCommand
+
+export interface CompetitionForfeitValue {
+  competitionId: string
+  matchId: string
+  commandId: string
+  matchRevision: number
+  idempotent: boolean
+  result: Extract<MatchResult, { type: 'forfeit' }>
+}
+
+export function isCompetitionForfeitValue(value: unknown): value is CompetitionForfeitValue {
+  return isExactCompetitionJson(value) && isJsonObject(value) && Object.keys(value).length === 6
+    && nonBlankId(value.competitionId) && nonBlankId(value.matchId) && nonBlankId(value.commandId)
+    && Number.isSafeInteger(value.matchRevision) && Number(value.matchRevision) >= 2
+    && typeof value.idempotent === 'boolean' && isForfeitResult(value.result)
+}
+
+function isForfeitResult(result: unknown): boolean {
+  return isJsonObject(result) && Object.keys(result).length === 3 && result.type === 'forfeit'
+    && nonBlankId(result.winnerId) && nonBlankId(result.loserId) && result.winnerId !== result.loserId
+}
+
+function nonBlankId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export interface CompetitionRefereeDesk {
+  competitionId: string
+  revision: number
+  organizerId: string
+  refereeIds: string[]
+  matches: Array<{
+    matchId: string
+    gameId: string
+    gameNumber: number
+    matchRevision: number
+    teams: [string, string]
+    pauseConfirmed: boolean
+  }>
+  history: Array<{
+    sequence: number
+    actorUserId: string
+    matchId: string
+    trustedTimeMs: number
+    reason: string
+    operation: 'clockPause' | 'clockResume' | 'forfeitMatch'
+    result: CompetitionForfeitValue['result'] | null
+  }>
+}
+
+export function isCompetitionRefereeDesk(value: unknown): value is CompetitionRefereeDesk {
+  return isExactCompetitionJson(value) && isJsonObject(value) && Object.keys(value).length === 6
+    && nonBlankId(value.competitionId) && nonBlankId(value.organizerId) && positiveSafeInteger(value.revision)
+    && Array.isArray(value.refereeIds) && value.refereeIds.every(nonBlankId)
+    && Array.isArray(value.matches) && value.matches.every(match => isJsonObject(match)
+      && Object.keys(match).length === 6 && nonBlankId(match.matchId) && nonBlankId(match.gameId)
+      && positiveSafeInteger(match.gameNumber) && positiveSafeInteger(match.matchRevision)
+      && typeof match.pauseConfirmed === 'boolean' && Array.isArray(match.teams) && match.teams.length === 2
+      && match.teams.every(nonBlankId) && match.teams[0] !== match.teams[1])
+    && Array.isArray(value.history) && value.history.every(entry => isJsonObject(entry)
+      && Object.keys(entry).length === 7 && positiveSafeInteger(entry.sequence)
+      && nonBlankId(entry.actorUserId) && nonBlankId(entry.matchId) && nonBlankId(entry.reason)
+      && Number.isSafeInteger(entry.trustedTimeMs) && Number(entry.trustedTimeMs) >= 0
+      && (entry.operation === 'forfeitMatch' ? isForfeitResult(entry.result)
+        : (entry.operation === 'clockPause' || entry.operation === 'clockResume') && entry.result === null))
+}
+
 export interface CompetitionRoomRefereeRequest {
   competitionId: string
   callerUserId: string
@@ -744,7 +820,7 @@ export interface CompetitionRoomAuditRecord {
   matchId: string | null
   actorUserId: string
   role: CompetitionRoomRole
-  operationType: CompetitionOperationName | 'grantReferee' | 'revokeReferee'
+  operationType: CompetitionOperationName | 'forfeitMatch' | 'grantReferee' | 'revokeReferee'
     | 'materializeScheduledMatch' | 'startScheduledMatch' | 'ingestGameTerminal'
     | 'provisionScheduledGame' | 'provisionInitialScheduledGame'
     | 'provisionAssignedScheduledGame'

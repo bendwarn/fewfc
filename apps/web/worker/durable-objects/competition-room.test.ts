@@ -10267,6 +10267,7 @@ test('invalid StageConfig and an existing tournament stop before locked-roster e
 })
 
 async function e6c2aLockedMatch(options: {
+  organizerPlaying?: boolean
   teamSize?: 1 | 2
   personalDeck?: boolean
   teamCount?: 2 | 3 | 4 | 5 | 8 | 13 | 16
@@ -10325,6 +10326,7 @@ async function e6c2aLockedMatch(options: {
   const prefixes = Array.from({ length: teamCount }, (_, index) => String.fromCharCode(97 + index))
   for (const prefix of prefixes) {
     const members = Array.from({ length: teamSize }, (_, index) => `${prefix}-${index + 1}`)
+    if (options.organizerPlaying && prefix === 'a') members[0] = 'organizer-1'
     const teamId = `team-${prefix}`
     await accepted({ type: 'registerTeam', teamId, captain: members[0]!, members }, members[0])
     for (const player of members) {
@@ -11225,9 +11227,10 @@ test('single-elimination publishes the championship and bronze matches together 
           childReleaseRequests.push(structuredClone(request))
           return await child.room.releaseCompetitionGame(request)
         },
-        synchronizeCompetitionClock: async () => {
-          throw new Error('initial GameStarted must not use referee clock control')
-        },
+        getCompetitionClockControlEligibility: async (request: CompetitionGameClockControlEligibilityRequest) =>
+          childRooms.get(gameId)!.room.getCompetitionClockControlEligibility(request),
+        synchronizeCompetitionClock: async (request: CompetitionClockControlRequest) =>
+          childRooms.get(gameId)!.room.synchronizeCompetitionClock(request),
       }
     },
   }
@@ -11305,6 +11308,27 @@ test('single-elimination publishes the championship and bronze matches together 
   const championshipRoom = releasedRooms.find(room => room.matchId === championship.matchId)
   const bronzeRoom = releasedRooms.find(room => room.matchId === bronze.matchId)
   if (!championshipRoom || !bronzeRoom) throw new Error('published final room bindings are missing')
+  // 自動發布的首局只在輪次 ledger，必須真正送達 GameRoom，不可只改 parent 時計。
+  const scope = { competitionId: 'competition-1', callerUserId: 'organizer-1' }
+  const desk = await setup.room.readRefereeDesk(scope)
+  if (!desk.ok || !desk.value) throw new Error('organizer desk missing')
+  expect(desk.value.matches).toHaveLength(2)
+  const selected = desk.value.matches.find(item => item.matchId === bronzeRoom.matchId)!
+  const record = structuredClone(await bronzeRoom.child.storage.get('gameRecord'))
+  for (const [index, type] of (['clockPause', 'clockResume'] as const).entries()) {
+    const at = startAtMs + 100 * (index + 1)
+    const result = await atRoundDeliveryTime(at, () => setup.room.executeMatch({
+      ...scope, matchId: selected.matchId, commandId: type, expectedMatchRevision: selected.matchRevision + index,
+      trustedTimeMs: at, operation: { type, matchId: selected.matchId, reason: '檢查連線' },
+    }))
+    expect(result).toMatchObject({ ok: true })
+    expect(await bronzeRoom.child.storage.get('competitionDeliveryQueue')).toMatchObject({
+      revisionCursor: selected.matchRevision + index + 1, refereePaused: index === 0,
+    })
+    expect(await bronzeRoom.child.storage.get('gameRecord')).toEqual(record)
+    const sample = await setup.room.readMatchClock({ ...scope, matchId: selected.matchId, trustedTimeMs: at })
+    expect(sample).toMatchObject({ ok: true, value: { game: { gameId: selected.gameId } } })
+  }
   time = startAtMs + 1_000
   const firstFinished = await e6SubmitTournamentGame(
     setup, championship.matchId as string, time++, { type: 'winner', team: finalWinner },
@@ -14491,7 +14515,7 @@ test('E6e2a idle zero allowance and unlimited active windows preserve canonical 
 })
 
 test('E6e2a legal global ACL revision/time divergence rejects old query time without writing', async () => {
-  const setup = await e6c2aLockedMatch()
+  const setup = await e6c2aLockedMatch({ referees: [{ refereeId: 'assigned-referee', conflictedTeam: null }] })
   const meta = setup.meta()
   expect((await setup.room.grantReferee({
     competitionId: 'competition-1', callerUserId: 'organizer-1', targetUserId: 'new-referee',
@@ -20075,4 +20099,159 @@ test('round-release initial GameStarted late receipt failure rolls back the join
       await target.child.storage.get('competitionDeliveryQueue'))).toStrictEqual(receiptBaseline.queue)
     expect(firstRequest).toStrictEqual(receiptBaseline.request)
   }
+})
+
+const refereeScope = { competitionId: 'competition-1', callerUserId: 'organizer-1' }
+
+async function refereeFixture(organizerPlaying = false) {
+  const setup = await e6c2aLockedMatch({ organizerPlaying, clockConfig: {
+    mainTimeMs: 1_000, actionTimeMs: 100, outOfTurnChoiceTimeMs: 20,
+  } })
+  setup.env.GAME_ROOM = gameRoomNamespace(
+    async () => { throw new Error('unexpected provision') },
+    async request => ({ ok: true, value: { ...request, idempotent: false } }),
+    async () => true,
+  )
+  const { matchId } = setup
+  await e6e2aClockCommand(setup, { type: 'clockBeginAction', matchId, team: 'team-a', turn: 1 }, 3_000)
+  const command = {
+    ...refereeScope, matchId, commandId: 'forfeit-1', expectedMatchRevision: 4, trustedTimeMs: 63_500,
+    loserId: 'team-b', reason: '裁判確認乙隊棄權',
+  }
+  return { ...setup, command }
+}
+
+test('P3-23 organizer defaults to referee, delegates on live matches and regains control after last revocation', async () => {
+  const setup = await refereeFixture()
+  const { room, matchId, command } = setup
+  const user = { ...refereeScope, callerUserId: 'other-ref' }
+  expect(await room.readRefereeDesk(user)).toEqual({ ok: true, value: null })
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ ok: true,
+    value: { refereeIds: [], matches: [{ matchId, matchRevision: 3, pauseConfirmed: false }] } })
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '設備異常' }, 3_100)
+  expect((await e6e2aCheckedRead(setup, 3_200)).clock.teams[0]?.mainTimeRemainingMs).toBe(900)
+  const grant = { ...refereeScope, targetUserId: user.callerUserId, expectedRevision: setup.meta().revision,
+    commandId: 'assign-other', trustedTimeMs: 63_201 }
+  expect((await room.grantReferee(grant)).ok).toBe(true)
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ value: { matches: [], refereeIds: ['other-ref'] } })
+  expect(await room.readRefereeDesk(user)).toMatchObject({ value: { matches: [{ matchId, pauseConfirmed: true }] } })
+  expect(await room.forfeitMatch(command)).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+  const resume = { type: 'clockResume' as const, matchId, reason: '設備恢復' }
+  await expect(e6e2aClockCommand(setup, resume, 3_300)).rejects.toThrow('forbidden')
+  await e6e2aClockCommand(setup, resume, 3_301, user.callerUserId)
+  expect((await e6e2aCheckedRead(setup, 3_401, user.callerUserId)).clock.teams[0]?.mainTimeRemainingMs).toBe(800)
+  expect((await room.revokeReferee({ ...grant, commandId: 'revoke-other', trustedTimeMs: 63_402,
+    expectedRevision: setup.meta().revision })).ok).toBe(true)
+  expect(await room.readRefereeDesk(user)).toEqual({ ok: true, value: null })
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ value: { refereeIds: [], matches: [{ matchId }] } })
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '中斷' }, 3_450)
+})
+
+test('P3-23 confirmed pause gates a durable forfeit, preserves the game and closes participant entry', async () => {
+  const setup = await refereeFixture()
+  const { sql, room, matchId, command } = setup
+  const original = () => sql.database.query(
+    'SELECT match_checkpoint_json, match_projection_json FROM competition_matches WHERE match_id = ?',
+  ).get(matchId)
+  const before = original()
+  expect(await room.forfeitMatch({ ...command, expectedMatchRevision: 3 }))
+    .toMatchObject({ ok: false, error: { code: 'pauseRequired' } })
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '待裁判判定' }, 3_100)
+  for (const [patch, code] of [
+    [{ expectedMatchRevision: 3 }, 'matchRevisionConflict'], [{ reason: '  ' }, 'invalidRequest'],
+    [{ loserId: 'unknown' }, 'invalidRequest'], [{ callerUserId: 'a-1' }, 'forbidden'],
+    [{ trustedTimeMs: 63_080 }, 'trustedTimeRegression'], [{ winnerId: 'team-a' }, 'invalidRequest'],
+  ] as const) {
+    expect(await room.forfeitMatch({ ...command, ...patch })).toMatchObject({ ok: false, error: { code } })
+  }
+  const result = { type: 'forfeit', winnerId: 'team-a', loserId: 'team-b' }
+  const revision = setup.meta().revision
+  expect(await room.forfeitMatch(command)).toMatchObject({ ok: true, value: { matchRevision: 5, idempotent: false, result } })
+  expect(await room.forfeitMatch({ ...command, trustedTimeMs: 64_000 }))
+    .toMatchObject({ ok: true, value: { idempotent: true, result } })
+  expect(await room.forfeitMatch({ ...command, loserId: 'team-a' }))
+    .toMatchObject({ ok: false, error: { code: 'commandIdConflict' } })
+  expect(await room.forfeitMatch({ ...command, commandId: 'late', expectedMatchRevision: 5 }))
+    .toMatchObject({ ok: false, error: { code: 'matchClosed' } })
+  await expect(e6e2aClockCommand(setup, { type: 'clockResume', matchId, reason: '過期' }, 4_000))
+    .rejects.toThrow('matchClosed')
+  expect(original()).toEqual(before)
+  expect(setup.meta().revision).toBe(revision + 1)
+  expect(JSON.parse(setup.meta().server_state_json).tournament.stages[0].rounds[0].matches[0])
+    .toMatchObject({ matchId, status: 'completed', started: true, result })
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ value: { matches: [], history: [
+    { matchId, operation: 'forfeitMatch', reason: command.reason, actorUserId: command.callerUserId, result },
+    { matchId, operation: 'clockPause', reason: '待裁判判定' },
+  ] } })
+  expect(await e6e2aCheckedRead(setup, 4_000, 'a-1')).toMatchObject({ matchStatus: 'completed', game: null })
+  expect(await room.readParticipantGame({ ...refereeScope, matchId, callerUserId: 'a-1' }))
+    .toMatchObject({ ok: true, value: { game: null } })
+})
+
+test('P3-23 a missing pause ACK prevents adjudication and a failed receipt rolls back the whole ruling', async () => {
+  const setup = await refereeFixture()
+  const { room, sql, matchId, command } = setup
+  setup.env.GAME_ROOM = gameRoomNamespace(
+    async () => { throw new Error('unexpected provision') },
+    async () => { throw new Error('unreachable game') },
+    async () => true,
+  )
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '中斷' }, 3_100)
+  expect(await room.forfeitMatch(command)).toMatchObject({ ok: false, error: { code: 'pauseRequired' } })
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ value: { matches: [{ pauseConfirmed: false }] } })
+  const ready = await refereeFixture()
+  await e6e2aClockCommand(ready, { type: 'clockPause', matchId: ready.matchId, reason: '中斷' }, 3_100)
+  const before = e6c2aSnapshot(ready)
+  ready.sql.failNextQueryContaining = 'INSERT INTO competition_command_receipt'
+  expect(await ready.room.forfeitMatch(ready.command)).toMatchObject({ ok: false, error: { code: 'internalFailure' } })
+  expect(e6c2aSnapshot(ready)).toEqual(before)
+  expect((await ready.room.forfeitMatch(ready.command)).ok).toBe(true)
+  expect(sql.database.query("SELECT * FROM competition_audit WHERE operation_type = 'forfeitMatch'").all()).toHaveLength(0)
+})
+
+test('P3-23 a forfeit and a played result together release the next round exactly once', async () => {
+  const setup = await e6c2aLockedMatch({
+    teamCount: 4, format: 'roundRobin', matchFormat: { type: 'fixedGames', value: 1 },
+    automaticRoundProgression: true,
+  })
+  const ids = await e6StartAndProvisionOtherFirstRoundMatches(setup)
+  const matchId = setup.matchId
+  const other = ids.find(id => id !== matchId)!
+  const played = await e6SubmitTournamentGame(setup, other, 200_000, { type: 'draw' })
+  expect(played.result.ok).toBe(true)
+  expect(e6RoundPublicationRows(setup)).toHaveLength(1)
+  setup.env.GAME_ROOM = gameRoomNamespace(
+    async () => { throw new Error('unexpected provision') },
+    async request => ({ ok: true, value: { ...request, idempotent: false } }),
+    async () => true,
+  )
+  const team = setup.scheduledMatch.participants[0] as string
+  await e6e2aClockCommand(setup, { type: 'clockBeginAction', matchId, team, turn: 1 }, 201_000)
+  const pause = await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '待裁決' }, 201_100)
+  const command = { ...refereeScope, matchId, loserId: team, commandId: 'finish-rr', reason: '裁判確認',
+    expectedMatchRevision: pause.matchRevision, trustedTimeMs: 201_200 }
+  expect(await atRoundDeliveryTime(201_200, () => setup.room.forfeitMatch(command))).toMatchObject({ ok: true })
+  expect(e6RoundPublicationRows(setup)).toHaveLength(2)
+  expect(await atRoundDeliveryTime(201_300, () => setup.room.forfeitMatch(command)))
+    .toMatchObject({ ok: true, value: { idempotent: true } })
+  expect(e6RoundPublicationRows(setup)).toHaveLength(2)
+})
+
+test('P3-23 a playing organizer and appointed opponent must both recuse, an independent referee can decide', async () => {
+  const setup = await refereeFixture(true)
+  const { room, matchId, command } = setup
+  expect(await room.readRefereeDesk(refereeScope)).toMatchObject({ value: { refereeIds: [], matches: [] } })
+  const pause = { type: 'clockPause' as const, matchId, reason: '處理異議' }
+  await expect(e6e2aClockCommand(setup, pause, 3_010)).rejects.toThrow('forbidden')
+  for (const targetUserId of ['b-1', 'independent']) {
+    expect((await room.grantReferee({ ...refereeScope, commandId: 'grant-' + targetUserId,
+      targetUserId, expectedRevision: setup.meta().revision, trustedTimeMs: 63_050 })).ok).toBe(true)
+  }
+  const other = { ...refereeScope, callerUserId: 'b-1' }
+  expect(await room.readRefereeDesk(other)).toMatchObject({ value: { matches: [] } })
+  await e6e2aClockCommand(setup, pause, 3_100, 'independent')
+  expect(await room.forfeitMatch({ ...command, ...other })).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+  expect(await room.forfeitMatch({ ...command, callerUserId: 'independent' })).toMatchObject({
+    ok: true, value: { result: { type: 'forfeit', winnerId: 'team-a', loserId: 'team-b' } },
+  })
 })

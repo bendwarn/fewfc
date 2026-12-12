@@ -1,6 +1,6 @@
 # 25：重賽與已開打後續交手的處置
 
-**Blocked by:** [23：裁判暫停、恢復與判棄權介面](23-referee-clock-and-forfeit.md)、[24：賽中改判與未開局房間撤銷重建](24-correction-and-waiting-room-rebuild.md)
+**Blocked by:** 23（已驗收）、[24：賽中改判與未開局房間撤銷重建](24-correction-and-waiting-room-rebuild.md)
 
 - [ ] 重賽沿用被取代局先後手，不重抽或改由原局敗方選擇；重置該階段完整主時間／讀秒，清除舊局讀秒進入事實，不限時設定仍不限時。
 - [ ] 裁判先暫停受影響且已開打的賽程，網站顯示待處置，不假裝撤銷或回滾已發生遊戲。

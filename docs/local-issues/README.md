@@ -1,10 +1,9 @@
 # 本機議題
 
-一般議題 #1–81 已結案，下一號為 082。競賽獨立編號，01–22 的驗收僅涵蓋首場辦賽範圍。
+一般議題 #1–81 已結案，下一號為 082。競賽獨立編號，01–22 的驗收僅涵蓋首場辦賽範圍。23 已結案。
 
 ## 競賽 P3 · ready-for-agent
 
-- [23：裁判暫停、恢復與判棄權介面](../tournament/tickets/23-referee-clock-and-forfeit.md)
 - [24：賽中改判與未開局房間撤銷重建](../tournament/tickets/24-correction-and-waiting-room-rebuild.md)
 - [25：重賽與已開打後續交手的處置](../tournament/tickets/25-same-slot-rematch.md)
 - [26：跨階段改判的資格與賽程影響](../tournament/tickets/26-cross-stage-correction.md)

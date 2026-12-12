@@ -152,6 +152,16 @@
         @submit-deck="mutate"
       />
 
+      <CompetitionRefereeDesk
+        v-if="session.userId.value && registrationInCurrentScope"
+        :key="JSON.stringify([competitionId, session.userId.value])"
+        :competition-id="competitionId"
+        :session-user-id="session.userId.value"
+        :organizer-id="registration.organizer"
+        :busy="actionsDisabled"
+        @changed="loadRegistration"
+      />
+
       <CompetitionTournamentView
         :competition-id="competitionId"
         :session-identity="session.userId.value"
@@ -163,7 +173,7 @@
         :participant-entry-enabled="canLookupParticipantGame"
       />
 
-      <CompetitionTestClockControl
+      <CompetitionTestHands
         v-if="isTestCompetition && isOrganizer && session.userId.value"
         :competition-id="competitionId"
         :session-user-id="session.userId.value"
@@ -307,6 +317,7 @@
 
 <script setup lang="ts">
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import CompetitionRefereeDesk from '~/components/CompetitionRefereeDesk.vue'
 import CompetitionRoundPublication from '~/components/CompetitionRoundPublication.vue'
 import type { CompetitionRoundPublicationIntent } from '~/lib/competition-round-publication'
 import { presentApiError } from '~/lib/api-error-presentation'

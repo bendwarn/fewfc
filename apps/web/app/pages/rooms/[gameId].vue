@@ -14,6 +14,7 @@
     </p>
     <CompetitionClockDisplay
       :read-clock="game.readCompetitionClock"
+      @interaction-locked="competitionInteractionLocked = $event"
       v-if="competitionRoomMode.kind === 'competition'"
       :mode="competitionRoomMode"
       :game-id="typeof route.params.gameId === 'string' ? route.params.gameId : ''"
@@ -1574,7 +1575,10 @@ watch(onlineMetadata, (metadata) => {
 })
 const ownPlayer = computed(() => currentMember.value?.player ?? '')
 const isRoomOwner = computed(() => currentMember.value?.owner === true)
-const roomConnected = computed(() => game.connectionState.value === 'connected')
+const competitionInteractionLocked = ref(false)
+watch(() => [route.params.gameId, session.userId.value, competitionRoomMode.value.kind] as const,
+  () => { competitionInteractionLocked.value = false })
+const roomConnected = computed(() => game.connectionState.value === 'connected' && !competitionInteractionLocked.value)
 const displayNames = computed<Record<string, string>>(() => Object.fromEntries(
   (onlineMetadata.value ? gameRoomPlayerLabels(onlineMetadata.value) : []).map(({ player, displayName }) => [player, displayName]),
 ))
@@ -1959,6 +1963,7 @@ function triggerKeyboardShortcut(event: KeyboardEvent) {
 }
 
 function handlePageKeydown(event: KeyboardEvent) {
+  if (competitionInteractionLocked.value && event.key !== 'Escape') return
   if (
     event.metaKey
     && !event.ctrlKey

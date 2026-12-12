@@ -7,6 +7,9 @@ import type {
   StageConfig,
 } from '../../shared/competition'
 import type {
+  CompetitionForfeitRequest,
+  CompetitionForfeitValue,
+  CompetitionRefereeDesk,
   CompetitionRoomAclValue,
   CompetitionRoomAuditValue,
   CompetitionRoomAuditQuery,
@@ -37,6 +40,7 @@ import type {
 } from '../../shared/competition-room'
 import { validateCompetitionGameBinding } from '../../shared/competition-game-room'
 import { parseCompetitionAnnouncementPlan } from '../../shared/competition-announcement-plan'
+import { isCompetitionForfeitValue, isCompetitionRefereeDesk } from '../../shared/competition-room'
 import { workerEnv, type CompetitionRoomNamespaceBinding } from './worker-env'
 
 type JsonRecord = Record<string, unknown>
@@ -94,6 +98,8 @@ const ROOM_ERROR_STATUS: Record<string, number> = {
   matchRevisionConflict: 409,
   trustedTimeRegression: 409,
   clockControlUnavailable: 409,
+  pauseRequired: 409,
+  matchClosed: 409,
   commandIdConflict: 409,
   alreadyInitialized: 409,
   alreadyExists: 409,
@@ -138,6 +144,8 @@ const ROOM_ERROR_MESSAGE: Record<string, string> = {
   revisionConflict: '賽事狀態已更新，請重新讀取後再試。',
   matchRevisionConflict: '交手狀態已更新，請重新讀取後再試。',
   trustedTimeRegression: '賽事時間狀態無法倒退。',
+  pauseRequired: '請先暫停時計並等候遊戲房確認。',
+  matchClosed: '交手已結束，無法再次裁決。',
   clockControlUnavailable: '時計已到期或目前無法變更，請重新讀取交手狀態。',
   commandIdConflict: '命令識別碼已用於其他要求。',
   alreadyInitialized: '賽事已經建立。',
@@ -191,6 +199,8 @@ export interface CompetitionRoomStub {
   ): Promise<CompetitionRoomResult<CompetitionRoomMatchExecuteValue>>
   read(request: CompetitionRoomReadRequest): Promise<CompetitionRoomResult<CompetitionRoomReadValue>>
   readMatch(request: CompetitionRoomMatchReadRequest): Promise<CompetitionRoomResult<CompetitionRoomMatchReadValue>>
+  readRefereeDesk(request: CompetitionRoomReadRequest): Promise<CompetitionRoomResult<CompetitionRefereeDesk | null>>
+  forfeitMatch(request: CompetitionForfeitRequest): Promise<CompetitionRoomResult<CompetitionForfeitValue>>
   grantReferee(request: CompetitionRoomRefereeRequest): Promise<CompetitionRoomResult<CompetitionRoomAclValue>>
   revokeReferee(request: CompetitionRoomRefereeRequest): Promise<CompetitionRoomResult<CompetitionRoomAclValue>>
   audit(request: CompetitionRoomAuditQuery): Promise<CompetitionRoomResult<CompetitionRoomAuditValue>>
@@ -1244,6 +1254,41 @@ export function buildCreateTournamentRequest(
     trustedTimeMs: serverTrustedTime(clock),
     stage: command.stage,
   }
+}
+
+export async function readRefereeDesk(event: H3Event, competitionId: string, callerUserId: string) {
+  const value = await callCompetitionRoomExact<unknown>(event, competitionId, room =>
+    room.readRefereeDesk({ competitionId, callerUserId }))
+  if (value === null) return null
+  if (!isCompetitionRefereeDesk(value) || value.competitionId !== competitionId
+    || (value.organizerId !== callerUserId && !value.refereeIds.includes(callerUserId))) throw protocolError()
+  return value
+}
+
+export function buildForfeitRequest(
+  competitionId: string, matchId: string, callerUserId: string, body: unknown, trustedTimeMs: number,
+): CompetitionForfeitRequest {
+  if (!isExactClockRecord(body, ['loserId', 'reason', 'commandId', 'expectedMatchRevision'])
+    || !isClockControlJson(body)) throw badRequest('棄權要求欄位不正確。')
+  const loserId = nonEmptyString(body.loserId)
+  const reason = nonEmptyString(body.reason)
+  const commandId = nonEmptyString(body.commandId)
+  const revision = body.expectedMatchRevision
+  if (!loserId || !reason || !commandId || typeof revision !== 'number' || revision < 1
+    || !Number.isSafeInteger(revision) || !Number.isSafeInteger(revision + 1)) {
+    throw badRequest('請選擇棄權隊伍、填寫裁決理由並確認交手版本。')
+  }
+  return { competitionId, matchId, callerUserId, trustedTimeMs, loserId, reason, commandId, expectedMatchRevision: revision }
+}
+
+export async function submitForfeit(event: H3Event, request: CompetitionForfeitRequest) {
+  const value = await callCompetitionRoomExact<unknown>(event, request.competitionId, room => room.forfeitMatch(request))
+  if (!isCompetitionForfeitValue(value) || value.competitionId !== request.competitionId
+    || value.matchId !== request.matchId || value.commandId !== request.commandId
+    || value.matchRevision !== request.expectedMatchRevision + 1 || value.result.loserId !== request.loserId) {
+    throw protocolError()
+  }
+  return value
 }
 
 export interface RefereeCommandInput {

@@ -66,6 +66,7 @@ import {
   formatCompetitionClockTime, parseCompetitionClockResponse,
 } from '../lib/competition-clock'
 
+const emit = defineEmits<{ interactionLocked: [locked: boolean] }>()
 const props = defineProps<{
   readClock: (options: { signal: AbortSignal }) => Promise<unknown>
   mode: CompetitionRoomMode
@@ -148,6 +149,7 @@ async function readClock() {
     const response: unknown = await props.readClock({ signal: requestController.signal })
     if (!stillCurrent()) return
     projection.value = parseCompetitionClockResponse(response, current)
+    emit('interactionLocked', projection.value.matchStatus === 'completed' || Boolean(projection.value.clock.paused))
     succeeded = true
   } catch (error) {
     if (!stillCurrent()) return

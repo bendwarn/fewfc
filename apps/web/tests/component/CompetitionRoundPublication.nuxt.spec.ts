@@ -138,6 +138,7 @@ function signalAt(index: number): AbortSignal {
 
 const cleanups: (() => void)[] = []
 async function mountPublication(overrides: Partial<{
+  onUnresolved?: () => void,
   competitionId: string, sessionUserId: string | null, registration: CompetitionRegistrationState | null,
   contextReady: boolean, busy: boolean,
 }> = {}) {
@@ -410,7 +411,8 @@ it('跨 identity 的舊 GET／POST 都 abort 並忽略晚結果；未知命令�
   wrapper.unmount()
   fetchMock.mockReset()
   installEmptyPublicationReads()
-  const mounted = await mountPublication()
+  const unresolved = vi.fn()
+  const mounted = await mountPublication({ onUnresolved: unresolved })
   const post = deferred()
   fetchMock.mockImplementation((path: string, options?: { method?: string }) => {
     if (path === tournamentPath) return Promise.resolve(tournament())
@@ -435,12 +437,14 @@ it('跨 identity 的舊 GET／POST 都 abort 並忽略晚結果；未知命令�
   await flushPromises()
   expect(mounted.emitted('announced')).toBeUndefined()
   expect(fetchMock.mock.calls.filter(call => call[1]?.method === 'POST')).toHaveLength(1)
+  unresolved.mockClear()
   mounted.unmount()
-  expect(mounted.emitted('unresolved')?.length).toBeGreaterThanOrEqual(1)
+  expect(unresolved).toHaveBeenCalledTimes(1)
 
   fetchMock.mockReset()
   installEmptyPublicationReads()
-  const unmounted = await mountPublication()
+  unresolved.mockClear()
+  const unmounted = await mountPublication({ onUnresolved: unresolved })
   const abandonedPost = deferred()
   fetchMock.mockImplementation((path: string, options?: { method?: string }) => {
     if (path === tournamentPath) return Promise.resolve(tournament())
@@ -455,7 +459,7 @@ it('跨 identity 的舊 GET／POST 都 abort 並忽略晚結果；未知命令�
   expect(abandonedIndex).toBeGreaterThanOrEqual(0)
   unmounted.unmount()
   expect(signalAt(abandonedIndex).aborted).toBe(true)
-  expect(unmounted.emitted('unresolved')).toBeTruthy()
+  expect(unresolved).toHaveBeenCalledTimes(1)
   abandonedPost.resolve(announcementAck(bodyAt(abandonedIndex) as {
     commandId: string, expectedRevision: number, roundStartMs: number,
   }))

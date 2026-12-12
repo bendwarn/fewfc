@@ -65,6 +65,7 @@ function signalAt(index: number): AbortSignal {
 function bodyAt(index: number): unknown { return fetchMock.mock.calls[index]?.[1]?.body }
 const cleanups: (() => void)[] = []
 async function mountManagement(overrides: Partial<{
+  onUnresolved?: () => void,
   competitionId: string, sessionUserId: string | null, registration: CompetitionRegistrationState | null, contextReady: boolean, busy: boolean,
 }> = {}) {
   const host = document.createElement('div')
@@ -502,14 +503,15 @@ it('未登入／非公告主辦／未 lock／checkedIn 不足不查詢；機器 
 it('pending 卸載／離頁警告不宣稱取消 server，晚 ACK 不 emit 完成', async () => {
   const post = deferred()
   fetchMock.mockRejectedValueOnce(notReady).mockReturnValueOnce(post.promise)
-  const wrapper = await mountManagement()
+  const unresolved = vi.fn()
+  const wrapper = await mountManagement({ onUnresolved: unresolved })
   await submit(wrapper)
   const unload = new Event('beforeunload', { cancelable: true })
   window.dispatchEvent(unload)
   expect(unload.defaultPrevented).toBe(true)
   wrapper.unmount()
   expect(signalAt(1).aborted).toBe(true)
-  expect(wrapper.emitted('unresolved')).toEqual([[]])
+  expect(unresolved.mock.calls).toEqual([[]])
   post.resolve(ack())
   await flushPromises()
   expect(wrapper.emitted('created')).toBeUndefined()

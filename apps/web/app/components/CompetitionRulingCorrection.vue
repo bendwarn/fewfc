@@ -1,7 +1,7 @@
 <template>
   <section class="correction-panel" :aria-labelledby="`${inputId}-title`">
     <h2 :id="`${inputId}-title`">裁判更正競賽判定</h2>
-    <p class="hint">本片只提供同局已保存判定，或採納一致的原始遊戲結論；不提供完整改判、棄權或重賽。原始終局證據與遊戲結論不會由本頁改寫。</p>
+    <p class="hint">可選用同局已保存的判定，或採納一致的原始遊戲結論。更正會保留原始終局證據與遊戲結論。</p>
     <form class="lookup-form" @submit.prevent="readMatch">
       <label :for="inputId">主辦方提供的交手 ID
         <input :id="inputId" v-model="matchDraft" data-testid="correction-match" type="text" autocomplete="off"

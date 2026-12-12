@@ -292,6 +292,7 @@ it('權威準備／action／choice／paused 與讀秒 flag 原樣呈現；0/unli
   await wrapper.get('.clock-refresh').trigger('click')
   await flushPromises()
   expect(wrapper.get('.clock-phase').text()).toBe('計時已暫停：行動計時：乙隊，回合編號 1')
+  expect(wrapper.emitted('interactionLocked')?.at(-1)).toEqual([true])
   expectChineseTeamLabels(wrapper)
   const choice = response()
   choice.clock.running = { type: 'outOfTurnChoice', team: teamIds[0], choiceId: 'choice-a', remainingMs: 0 }
@@ -302,6 +303,7 @@ it('權威準備／action／choice／paused 與讀秒 flag 原樣呈現；0/unli
   fetchMock.mockResolvedValueOnce(choice)
   await wrapper.get('.clock-refresh').trigger('click')
   await flushPromises()
+  expect(wrapper.emitted('interactionLocked')?.at(-1)).toEqual([false])
   expect(wrapper.text()).toContain('回合外選擇計時')
   expect(wrapper.get('.clock-phase').text()).toBe('回合外選擇計時：甲隊')
   expectChineseTeamLabels(wrapper)
@@ -325,7 +327,7 @@ it.each(['open', 'awaitingFirstPlayer', 'awaitingReferee', 'completed'] as const
   expect(wrapper.text().includes('交手已完成')).toBe(status === 'completed')
   if (status !== 'completed') expect(wrapper.text()).toContain('目前沒有可顯示的當局時計，請稍後重新查詢或向主辦方確認。')
   if (status === 'awaitingReferee') expect(wrapper.text()).toContain('等待裁判確認。')
-  expect(wrapper.emitted()).toEqual({})
+  expect(wrapper.emitted()).toEqual({ interactionLocked: [[status === 'completed']] })
 })
 
 it('unmount abort 並停止 scheduler，晚結果不再讀取或排程', async () => {

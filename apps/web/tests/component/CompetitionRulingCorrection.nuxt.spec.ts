@@ -43,7 +43,7 @@ function signalAt(index: number): AbortSignal {
 }
 function bodyAt(index: number): unknown { return fetchMock.mock.calls[index]?.[1]?.body }
 const cleanups: (() => void)[] = []
-async function mountCorrection(overrides: { competitionId?: string; matchId?: string; sessionUserId?: string | null; contextReady?: boolean } = {}) {
+async function mountCorrection(overrides: { onUnresolved?: () => void; competitionId?: string; matchId?: string; sessionUserId?: string | null; contextReady?: boolean } = {}) {
   const wrapper = await mountSuspended(CompetitionRulingCorrection, { props: {
     competitionId: 'competition a', matchId: 'match/one', sessionUserId: 'referee-a', contextReady: true, ...overrides,
   } })
@@ -278,7 +278,8 @@ it.each(['null', 'malformed'])('%s projection安全停用；不 render私密值/
 it('pending卸載中止request且回報未確認，不假稱server取消；beforeunload阻止無提示離開', async () => {
   const post = deferred()
   fetchMock.mockResolvedValueOnce(response()).mockReturnValueOnce(post.promise)
-  const wrapper = await mountCorrection()
+  const unresolved = vi.fn()
+  const wrapper = await mountCorrection({ onUnresolved: unresolved })
   await draft(wrapper)
   await wrapper.get('[data-testid="correction-form"]').trigger('submit')
   const event = new Event('beforeunload', { cancelable: true })
@@ -286,7 +287,7 @@ it('pending卸載中止request且回報未確認，不假稱server取消；befor
   expect(event.defaultPrevented).toBe(true)
   wrapper.unmount()
   expect(signalAt(1).aborted).toBe(true)
-  expect(wrapper.emitted('unresolved')).toHaveLength(1)
+  expect(unresolved).toHaveBeenCalledTimes(1)
   post.resolve(ack())
   await flushPromises()
   expect(fetchMock).toHaveBeenCalledTimes(2)

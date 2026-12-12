@@ -16,6 +16,7 @@ import {
   type JsonObject,
   type JsonValue,
   type MatchFormat,
+  type MatchResult,
   type StageConfig,
   type QualifiedStageTemplate,
   type RoundKind,
@@ -60,6 +61,11 @@ import {
 } from '../../shared/competition-game-room'
 import {
   type CompetitionRoomAclValue,
+  isCompetitionForfeitValue,
+  type CompetitionForfeitRequest,
+  type CompetitionForfeitValue,
+  type CompetitionRefereeDesk,
+  type CompetitionRoomAuditRecord,
   type CompetitionRoomAuditQuery,
   type CompetitionRoomAuditValue,
   type CompetitionRoomExecuteRequest,
@@ -203,12 +209,7 @@ interface AuditRow {
   match_id: string | null
   actor_user_id: string
   role: CompetitionRoomRole
-  operation_type: CompetitionOperationName | 'grantReferee' | 'revokeReferee'
-    | 'materializeScheduledMatch' | 'startScheduledMatch' | 'ingestGameTerminal' | 'provisionScheduledGame'
-    | 'provisionInitialScheduledGame' | 'provisionAssignedScheduledGame'
-    | 'assignNextFirstPlayerByCaptain'
-    | 'provisionCaptainAssignedScheduledGame'
-    | 'announceRound'
+  operation_type: CompetitionRoomAuditRecord['operationType']
   command_id: string | null
   revision: number
   outcome_code: string
@@ -470,6 +471,7 @@ type MatchExecuteOperation = CompetitionRoomMatchOperation
 type RoomFailure = { ok: false; error: { code: string; message: string } }
 type RoomSuccess<T> = { ok: true; value: T }
 type ReceiptKind =
+  | 'forfeitMatch'
   | 'announceRound'
   | 'execute'
   | 'createTournamentFromLockedRoster'
@@ -673,6 +675,21 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     if (result.ok && pauseResume) {
       await this.dispatchClockControlForCommand(result.value.commandId)
     }
+    if (result.ok) await this.kickAutomaticRoundAdvance()
+    return result
+  }
+
+  async readRefereeDesk(
+    request: CompetitionRoomReadRequest,
+  ): Promise<CompetitionRoomResult<CompetitionRefereeDesk | null>> {
+    return this.serialized(() => this.readRefereeDeskInternal(request))
+  }
+
+  async forfeitMatch(
+    request: CompetitionForfeitRequest,
+  ): Promise<CompetitionRoomResult<CompetitionForfeitValue>> {
+    const command = structuredClone(request)
+    const result = await this.serialized(() => this.forfeitMatchInternal(command))
     if (result.ok) await this.kickAutomaticRoundAdvance()
     return result
   }
@@ -1480,6 +1497,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         const row = typeof previous.matchId === 'string' ? this.match(previous.matchId) : undefined
         if (!row || row.stage_id !== request.stageId) throw new Error('previous round match is missing')
         const checkpoint = parseJsonObject(row.match_checkpoint_json, 'previous match checkpoint')
+        if (this.hasConfirmedForfeit(row, state, previous)) continue
         const submission = latestSubmissionFromCheckpoint(checkpoint)
         const scopedState: CompetitionServerState = {
           registration: null, clock: null, tournament: null, matches: { [row.match_id]: checkpoint },
@@ -2305,6 +2323,10 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         const row = typeof previous.matchId === 'string' ? this.match(previous.matchId) : undefined
         if (!row || row.stage_id !== header.stage_id) throw new Error('previous match authority is missing')
         const checkpoint = parseJsonObject(row.match_checkpoint_json, 'previous match')
+        if (this.hasConfirmedForfeit(row, state, previous)) {
+          matches.push(row)
+          continue
+        }
         const submission = latestSubmissionFromCheckpoint(checkpoint)
         const scoped: CompetitionServerState = {
           registration: null, clock: null, tournament: null, matches: { [row.match_id]: checkpoint },
@@ -3866,13 +3888,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     if (!acl || !acl.active || (acl.role !== 'organizer' && acl.role !== 'referee')) {
       return roomFailure('forbidden', 'players and unknown users cannot mutate a match')
     }
-    // 測試賽事允許主辦調整時計；正式賽事仍須指派無利益衝突的裁判。
-    const testOrganizerClockControl = this.roomEnv.APP_ENV === 'development'
-      && current.competition_id.startsWith('test-')
-      && acl.role === 'organizer' && request.callerUserId === current.organizer_user_id
-      && isPauseResumeOperation(request.operation)
-    if (isPauseResumeOperation(request.operation)
-      && !testOrganizerClockControl && (acl?.role !== 'referee' || !acl.active)) {
+    if (isPauseResumeOperation(request.operation) && !this.canReferee(current, acl)) {
       return roomFailure('forbidden', 'only an active referee may pause or resume a match clock')
     }
     if (request.operation.type === 'matchCorrectRuling') {
@@ -3883,6 +3899,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
 
     const row = this.match(request.matchId)
     if (!row) return roomFailure('matchNotFound', 'match row does not exist')
+    if (row.tournament_result_confirmed_at_ms !== null && this.forfeitReceipt(row.match_id)) return roomFailure('matchClosed', 'the match has been forfeited')
     const currentRevision = row?.revision ?? 0
     if (request.expectedMatchRevision !== currentRevision) {
       return roomFailure('matchRevisionConflict', 'expected match revision does not match match revision')
@@ -3891,7 +3908,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       return roomFailure('trustedTimeRegression', 'trusted server time cannot move backwards for this match')
     }
 
-    if ((isPauseResumeOperation(request.operation) && !testOrganizerClockControl)
+    if (isPauseResumeOperation(request.operation)
       || request.operation.type === 'matchCorrectRuling') {
       const refereeError = await this.validateRefereeOwnMatch(current, row, acl, request.trustedTimeMs)
       if (refereeError) return roomFailure(refereeError.code, refereeError.message)
@@ -3900,6 +3917,10 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     let linkedGame: GameProvisionRow | undefined
     if (isPauseResumeOperation(request.operation)) {
       const anyLink = this.latestGameProvision(request.matchId)
+        ?? await this.confirmedRoundParticipantLink(request.matchId, 1)
+      if (!anyLink && this.storage.sql.exec(
+        'SELECT 1 FROM competition_round_room_ledger WHERE match_id = ? LIMIT 1', request.matchId,
+      ).toArray().length) return roomFailure('gameRoomNotProvisioned', 'round game is not active')
       if (anyLink) {
         let currentGameNumber: number | null = null
         try {
@@ -3909,7 +3930,8 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         }
         linkedGame = currentGameNumber === null
           ? undefined
-          : this.gameProvision(request.matchId, currentGameNumber)
+          : currentGameNumber === anyLink.game_number
+            ? anyLink : this.gameProvision(request.matchId, currentGameNumber)
       }
       if (clockEligibility) {
         const currentSnapshot = clockEligibilitySnapshot(
@@ -3983,13 +4005,11 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       }
     }
     if (isPauseResumeOperation(request.operation) && inputCheckpoint) {
-      if (!testOrganizerClockControl) {
-        const refereeError = validateClockReferee(request.callerUserId, inputCheckpoint)
-        if (refereeError) return roomFailure(refereeError.code, refereeError.message)
-      }
+      const refereeError = validateClockReferee(acl.user_id, inputCheckpoint, this.activeReferees())
+      if (refereeError) return roomFailure(refereeError.code, refereeError.message)
       if (linkedGame) {
         const snapshot = clockEligibilitySnapshot(
-          request, current, acl, row, this.latestGameProvision(request.matchId), linkedGame,
+          request, current, acl, row, this.latestGameProvision(request.matchId) ?? linkedGame, linkedGame,
         )
         if (!clockEligibility) {
           return {
@@ -7637,7 +7657,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     } catch {
       return roomFailure('invalidMatchCheckpoint', 'participant game state is unavailable')
     }
-    const matchTeams = participantMatchTeams(row, serverState, true)
+    const matchTeams = participantMatchTeams(row, serverState, true, this.hasConfirmedForfeit(row, serverState))
     if (!isValidStoredMatchView(matchView, serverState, row) || !matchTeams) {
       return roomFailure('invalidMatchCheckpoint', 'participant game state is unavailable')
     }
@@ -7696,7 +7716,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     const match = isJsonObject(projection?.public) && isJsonObject(projection.public.match)
       ? projection.public.match : null
     if (!match) return roomFailure('invalidMatchCheckpoint', 'participant game state is unavailable')
-    if (match.status === 'completed' || match.status === 'awaitingReferee') {
+    if (match.status === 'completed' || match.status === 'awaitingReferee' || this.hasConfirmedForfeit(row, serverState)) {
       return roomSuccess({
         competitionId: request.competitionId,
         matchId: request.matchId,
@@ -7935,7 +7955,8 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       || registrationCheckpointRevision(serverState.registration, current.organizer_user_id) === null) {
       return roomFailure('invalidMatchCheckpoint', 'clock query match state is unavailable')
     }
-    const teams = participantMatchTeams(row, serverState)
+    const forfeited = this.hasConfirmedForfeit(row, serverState)
+    const teams = participantMatchTeams(row, serverState, false, forfeited)
     const checkpointJson = row.match_checkpoint_json
     const clockJson = row.clock_checkpoint_json
     // 持久欄位先做執行期驗證與型別收斂；缺少 scoped 時計不可退回 global 時計。
@@ -7970,9 +7991,9 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         return roomFailure('invalidMatchCheckpoint', 'clock query match state is unavailable')
       }
       // 顯示權限只需 assigned；有利益衝突不代表可裁判，亦不借用 pause 的裁判授權。
-      if (caller.role === 'referee' && !checkpoint.config.referees.some(referee => (
-        isJsonObject(referee) && referee.refereeId === request.callerUserId
-      ))) return roomFailure('forbidden', 'caller cannot read this match clock')
+      if (caller.role === 'referee' && validateClockReferee(caller.user_id, checkpoint, this.activeReferees(), true)) {
+        return roomFailure('forbidden', 'caller cannot read this match clock')
+      }
       const schedule = findScheduledMatch(serverState.tournament, request.matchId, true, true)
       const clockProjection = parseOptionalProjection(row.clock_projection_json)
       const rawClockProjection = row.clock_projection_json === null ? null : JSON.parse(row.clock_projection_json) as unknown
@@ -8090,7 +8111,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     }
     return roomSuccess({
       competitionId: current.competition_id, matchId: row.match_id, matchRevision: row.revision,
-      matchStatus, game: game.value.game, clock: display,
+      matchStatus: forfeited ? 'completed' : matchStatus, game: game.value.game, clock: display,
     })
   }
 
@@ -8569,6 +8590,201 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     })
   }
 
+  private activeReferees(): string[] {
+    return this.storage.sql.exec<{ user_id: string }>(
+      "SELECT user_id FROM competition_acl WHERE active = 1 AND role = 'referee' ORDER BY user_id",
+    ).toArray().map(row => row.user_id)
+  }
+
+  private canReferee(current: CompetitionMetaRow, caller: AclRow, ids = this.activeReferees()): boolean {
+    return caller.active === 1 && (ids.length === 0
+      ? caller.role === 'organizer' && caller.user_id === current.organizer_user_id
+      : caller.role === 'referee' && ids.includes(caller.user_id))
+  }
+
+  private pauseConfirmed(row: MatchRow, game: { gameId: string; gameNumber: number }): boolean {
+    return this.storage.sql.exec(
+      `SELECT 1 FROM competition_clock_control_outbox
+       WHERE match_id = ? AND match_revision = ? AND game_id = ? AND game_number = ?
+         AND operation = 'clockPause' AND status = 'completed' LIMIT 1`,
+      row.match_id, row.revision, game.gameId, game.gameNumber,
+    ).toArray().length === 1
+  }
+
+  private forfeitReceipt(matchId: string): CompetitionForfeitValue | null {
+    const receipt = this.storage.sql.exec<{ response_json: string }>(
+      `SELECT response_json FROM competition_command_receipt
+       WHERE match_id = ? AND receipt_kind = 'forfeitMatch' LIMIT 1`, matchId,
+    ).toArray()[0]
+    return receipt ? parseForfeitReceipt(receipt.response_json) : null
+  }
+
+  // 棄權只結算賽程。晉級和玩家查詢需核對裁決收據，原局與交手歷史保持原樣。
+  private hasConfirmedForfeit(row: MatchRow, state: CompetitionServerState, previous?: JsonObject): boolean {
+    if (row.tournament_result_confirmed_at_ms == null) return false
+    const receipt = this.forfeitReceipt(row.match_id)
+    if (!receipt || receipt.matchId !== row.match_id || receipt.matchRevision !== row.revision) return false
+    const teams = participantMatchTeams(row, state, false, true)
+    if (!teams || !teams.includes(receipt.result.winnerId) || !teams.includes(receipt.result.loserId)) return false
+    const scheduled = previous ?? findScheduledMatch(state.tournament, row.match_id, true, true)
+    return scheduled?.status === 'completed' && scheduled.started === true
+      && sameJson(scheduled.result, receipt.result)
+  }
+
+  private async readRefereeDeskInternal(
+    request: CompetitionRoomReadRequest,
+  ): Promise<CompetitionRoomResult<CompetitionRefereeDesk | null>> {
+    if (!isJsonObject(request) || !hasExactKeys(request, ['competitionId', 'callerUserId'])
+      || !nonEmpty(request.competitionId) || !nonEmpty(request.callerUserId)) {
+      return roomFailure('invalidRequest', 'competition and caller are required')
+    }
+    const current = this.meta()
+    if (!current || current.competition_id !== request.competitionId) {
+      return roomFailure('notInitialized', 'competition unavailable')
+    }
+    const caller = this.acl(request.callerUserId)
+    if (!caller || caller.active !== 1 || (caller.role !== 'referee'
+      && !(caller.role === 'organizer' && caller.user_id === current.organizer_user_id))) return roomSuccess(null)
+    const refereeIds = this.activeReferees()
+    const matches: CompetitionRefereeDesk['matches'] = []
+    if (this.canReferee(current, caller, refereeIds)) {
+      const state = parseServerState(current.server_state_json)
+      const rows = this.storage.sql.exec<MatchRow>(
+        `SELECT * FROM competition_matches WHERE tournament_result_confirmed_at_ms IS NULL
+         AND clock_checkpoint_json IS NOT NULL ORDER BY match_id`,
+      ).toArray()
+      for (const row of rows) {
+        const teams = participantMatchTeams(row, state)
+        if (!teams || validateClockReferee(caller.user_id, parseJsonObject(row.match_checkpoint_json, 'match'), refereeIds)
+          || await this.validateRefereeOwnMatch(current, row, caller, current.updated_trusted_time_ms)) continue
+        const gameNumber = currentControllableGameNumber(row, state)
+        if (gameNumber === null) continue
+        const link = this.gameProvision(row.match_id, gameNumber)
+          ?? await this.confirmedRoundParticipantLink(row.match_id, gameNumber)
+        if (link?.status !== 'provisioned') continue
+        const game = { gameId: link.game_id, gameNumber }
+        matches.push({ matchId: row.match_id, ...game, matchRevision: row.revision, teams,
+          pauseConfirmed: this.pauseConfirmed(row, game) })
+      }
+    }
+    const history: CompetitionRefereeDesk['history'] = []
+    const rows = this.storage.sql.exec<AuditRow>(
+      `SELECT * FROM competition_audit WHERE outcome_code = 'success'
+       AND operation_type IN ('clockPause', 'clockResume', 'forfeitMatch') ORDER BY id DESC LIMIT 50`,
+    ).toArray()
+    for (const row of rows) {
+      const operation = row.operation_type
+      if (!row.match_id || !row.reason
+        || (operation !== 'forfeitMatch' && operation !== 'clockPause' && operation !== 'clockResume')) continue
+      history.push({
+        sequence: row.id, actorUserId: row.actor_user_id, matchId: row.match_id,
+        trustedTimeMs: row.trusted_time_ms, reason: row.reason, operation,
+        result: operation === 'forfeitMatch' ? this.forfeitReceipt(row.match_id)?.result ?? null : null,
+      })
+    }
+    return roomSuccess({ competitionId: current.competition_id, organizerId: current.organizer_user_id,
+      revision: current.revision, refereeIds, matches, history })
+  }
+
+  private async forfeitMatchInternal(
+    request: CompetitionForfeitRequest,
+  ): Promise<CompetitionRoomResult<CompetitionForfeitValue>> {
+    if (!isExactCompetitionJson(request) || !isJsonObject(request)
+      || !hasExactKeys(request, ['competitionId', 'matchId', 'callerUserId', 'trustedTimeMs',
+        'commandId', 'expectedMatchRevision', 'loserId', 'reason'])
+      || !nonEmpty(request.competitionId) || !nonEmpty(request.matchId) || !nonEmpty(request.callerUserId)
+      || !nonEmpty(request.commandId) || !nonEmpty(request.loserId) || !nonEmpty(request.reason)
+      || !safeNonNegativeInteger(request.trustedTimeMs) || !Number.isSafeInteger(request.expectedMatchRevision)
+      || request.expectedMatchRevision < 1 || !Number.isSafeInteger(request.expectedMatchRevision + 1)) {
+      return roomFailure('invalidRequest', 'invalid forfeit command')
+    }
+    const { competitionId, matchId, callerUserId, trustedTimeMs, commandId, loserId, expectedMatchRevision } = request
+    const reason = request.reason.trim()
+    const current = this.meta()
+    if (!current || current.competition_id !== competitionId) return roomFailure('notInitialized', 'competition unavailable')
+    const caller = this.acl(callerUserId)
+    if (!caller || !this.canReferee(current, caller)) return roomFailure('forbidden', 'only the acting referee may forfeit')
+    const fingerprint = await semanticFingerprint({
+      competitionId, matchId, callerUserId, commandId, loserId, reason, expectedMatchRevision,
+    })
+    const receipt = this.commandReceipt(commandId)
+    if (receipt) {
+      if (receipt.receipt_kind !== 'forfeitMatch' || receipt.match_id !== matchId || receipt.fingerprint !== fingerprint) {
+        return roomFailure('commandIdConflict', 'command id was used with another payload')
+      }
+      const value = parseForfeitReceipt(receipt.response_json)
+      if (value.competitionId !== competitionId || value.matchId !== matchId || value.commandId !== commandId
+        || value.result.loserId !== loserId || value.matchRevision !== expectedMatchRevision + 1) {
+        return roomFailure('engineProtocolError', 'invalid forfeit receipt')
+      }
+      return roomSuccess({ ...value, idempotent: true })
+    }
+    const row = this.match(matchId)
+    if (!row) return roomFailure('matchNotFound', 'match unavailable')
+    if (row.revision !== expectedMatchRevision) return roomFailure('matchRevisionConflict', 'match revision changed')
+    if (row.tournament_result_confirmed_at_ms !== null || this.forfeitReceipt(matchId)) {
+      return roomFailure('matchClosed', 'match already decided')
+    }
+    const assignment = validateClockReferee(
+      caller.user_id, parseJsonObject(row.match_checkpoint_json, 'match'), this.activeReferees(),
+    )
+      ?? await this.validateRefereeOwnMatch(current, row, caller, trustedTimeMs)
+    if (assignment) return roomFailure(assignment.code, assignment.message)
+
+    // 借用正式時計查詢核實鎖定名單、當局連結與權威取樣，再核對該版本已由遊戲房確認暫停。
+    const sample = await this.readMatchClockInternal({ competitionId, matchId, callerUserId, trustedTimeMs })
+    if (!sample.ok) return sample
+    const { game, clock, matchStatus } = sample.value
+    if (matchStatus !== 'open' || !game || !clock.paused || clock.awaitingAuthority || !this.pauseConfirmed(row, game)) {
+      return roomFailure('pauseRequired', 'current game must acknowledge its pause first')
+    }
+    const state = parseServerState(current.server_state_json)
+    const schedule = findScheduledMatch(state.tournament, matchId)
+    if (!schedule || schedule.stageId !== row.stage_id || !schedule.started || schedule.status !== 'inProgress'
+      || schedule.result !== null || game.gameNumber !== currentControllableGameNumber(row, state)) {
+      return roomFailure('matchClosed', 'match is not in progress')
+    }
+    if (!schedule.teams.includes(loserId)) return roomFailure('invalidRequest', 'loser must be playing this match')
+    const winnerId = schedule.teams[0] === loserId ? schedule.teams[1] : schedule.teams[0]
+    const result = { type: 'forfeit' as const, winnerId, loserId }
+    let response: CompetitionEngineResponse
+    try {
+      response = await this.engine({
+        serverActor: actorFor(caller.role, callerUserId), trustedTimeMs,
+        operation: { type: 'tournamentSubmitResult', stageId: schedule.stageId, matchId, result },
+        serverState: { registration: null, clock: null, matches: {}, tournament: state.tournament },
+      })
+    } catch {
+      return roomFailure('engineProtocolError', 'competition engine request failed')
+    }
+    if (!response.ok) return roomFailure('engineRejected', 'tournament did not accept forfeit')
+    if (validateTournamentSubmitResponse(response, state.tournament, schedule, result)) {
+      return roomFailure('engineProtocolError', 'invalid forfeit result')
+    }
+    state.tournament = response.serverState.tournament
+    const matchRevision = row.revision + 1
+    const ack = roomSuccess({ competitionId, matchId, commandId, matchRevision, idempotent: false, result })
+    const projection = stripPrivate(publicProjection(response, caller.role))
+    this.storage.transactionSync(() => {
+      if (!sameJson(this.meta(), current) || !sameJson(this.match(matchId), row)
+        || !sameJson(this.acl(callerUserId), caller) || !this.canReferee(current, caller)
+        || !this.pauseConfirmed(row, game)) throw new Error('forfeit authority changed before commit')
+      this.storage.sql.exec(
+        `UPDATE competition_matches SET revision = ?, last_trusted_time_ms = ?, tournament_result_confirmed_at_ms = ?
+         WHERE match_id = ?`, matchRevision, trustedTimeMs, trustedTimeMs, matchId,
+      )
+      this.storage.sql.exec(
+        `UPDATE competition_meta SET server_state_json = ?, public_projection_json = ?,
+         revision = ?, updated_trusted_time_ms = ? WHERE singleton = 1`,
+        JSON.stringify(state), JSON.stringify(projection), current.revision + 1, trustedTimeMs,
+      )
+      this.insertAudit({ actorUserId: callerUserId, role: caller.role, operationType: 'forfeitMatch',
+        matchId, commandId, revision: matchRevision, outcomeCode: 'success', trustedTimeMs, reason })
+      this.insertCommandReceipt(commandId, 'forfeitMatch', fingerprint, ack, matchId)
+    })
+    return ack
+  }
+
   private async changeRefereeInternal(
     request: CompetitionRoomRefereeRequest,
     operationType: 'grantReferee' | 'revokeReferee',
@@ -8714,7 +8930,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     return this.storage.sql.exec<MatchRow>(
       `SELECT match_id, match_checkpoint_json, clock_checkpoint_json,
               stage_id, match_projection_json, clock_projection_json, revision,
-              last_trusted_time_ms
+              last_trusted_time_ms, tournament_result_confirmed_at_ms
        FROM competition_matches WHERE match_id = ?`,
       matchId,
     ).toArray()[0]
@@ -8974,13 +9190,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     actorUserId: string
     role: CompetitionRoomRole
     matchId?: string | null
-    operationType: CompetitionOperationName | 'grantReferee' | 'revokeReferee'
-      | 'materializeScheduledMatch' | 'startScheduledMatch' | 'ingestGameTerminal'
-      | 'provisionScheduledGame' | 'provisionInitialScheduledGame'
-      | 'provisionAssignedScheduledGame'
-      | 'assignNextFirstPlayerByCaptain'
-      | 'provisionCaptainAssignedScheduledGame'
-      | 'announceRound'
+    operationType: CompetitionRoomAuditRecord['operationType']
     commandId: string | null
     revision: number
     outcomeCode: string
@@ -10946,11 +11156,7 @@ function findScheduledMatch(
   return deriveScheduledMatch(tournament, locatedStageId, matchId, allowCompleted, allowFinishedStage, expectedStatus)
 }
 
-type TournamentMatchResult =
-  | { type: 'doubleLoss' }
-  | { type: 'noShow'; absentTeams: string[]; winnerId: string | null }
-  | { type: 'win'; winnerId: string; loserId: string; winnerGames: number; loserGames: number }
-  | { type: 'draw'; firstGames: number; secondGames: number }
+type TournamentMatchResult = Exclude<MatchResult, { type: 'bye' }>
 
 type CompletedMatchMapping =
   | { status: 'inProgress' }
@@ -11635,22 +11841,26 @@ function operationReason(operation: { type: string }): string | null {
 function validateClockReferee(
   callerUserId: string,
   checkpoint: JsonObject,
+  activeIds: string[],
+  readOnly = false,
 ): { code: string; message: string } | null {
   const config = checkpoint.config
   if (!isJsonObject(config) || !Array.isArray(config.teams) || !Array.isArray(config.referees)) {
     return { code: 'engineInvalidMatchCheckpoint', message: 'match config cannot authorize clock referee' }
   }
-  if (!config.teams.every(team => typeof team === 'string')) {
+  if (!isTeamPair(config.teams)) {
     return { code: 'engineInvalidMatchCheckpoint', message: 'match config teams are invalid' }
   }
-  const teams = config.teams as string[]
-  const referee = config.referees.find(entry => isJsonObject(entry) && entry.refereeId === callerUserId)
-  if (!isJsonObject(referee) || typeof referee.refereeId !== 'string'
-    || !('conflictedTeam' in referee)
-    || (referee.conflictedTeam !== null && typeof referee.conflictedTeam !== 'string')) {
-    return { code: 'forbidden', message: 'referee is not assigned to this match or conflicts with a team' }
+  const teams = config.teams
+  // 自動賽程沒有逐場指派。若原指派全數撤銷，回歸當前賽事裁判。
+  if (!config.referees.every(entry => isJsonObject(entry) && nonEmpty(entry.refereeId)
+    && (entry.conflictedTeam === null || nonEmpty(entry.conflictedTeam)))) {
+    return { code: 'engineInvalidMatchCheckpoint', message: 'match referee assignment is invalid' }
   }
-  if (referee.conflictedTeam !== null && teams.includes(referee.conflictedTeam)) {
+  const assigned = config.referees.filter(entry => isJsonObject(entry) && activeIds.includes(String(entry.refereeId)))
+  if (!assigned.length) return null
+  const referee = assigned.find(entry => isJsonObject(entry) && entry.refereeId === callerUserId)
+  if (!isJsonObject(referee) || (!readOnly && teams.some(team => team === referee.conflictedTeam))) {
     return { code: 'forbidden', message: 'referee is not assigned to this match or conflicts with a team' }
   }
   return null
@@ -12515,6 +12725,7 @@ function participantMatchTeams(
   row: MatchRow,
   serverState: CompetitionServerState,
   allowPendingRound = false,
+  forfeited = false,
 ): [string, string] | null {
   try {
     const checkpoint = parseJsonObject(row.match_checkpoint_json, 'match checkpoint')
@@ -12554,7 +12765,7 @@ function participantMatchTeams(
       || (pending
         ? scheduled.status !== 'pending' || scheduled.started !== false
         : scheduled.started !== true)
-      || (match.status === 'completed') !== (scheduled.status === 'completed')) return null
+      || (match.status === 'completed' || forfeited) !== (scheduled.status === 'completed')) return null
 
     if (match.status === 'completed' || match.status === 'awaitingReferee') {
       if (match.nextGame !== null || match.nextFirstPlayer !== null
@@ -13346,6 +13557,13 @@ function parseStoredInitialGameStartedReceipt(
     throw new Error('stored initial GameStarted clock evidence is inconsistent')
   }
   return stored
+}
+
+function parseForfeitReceipt(json: string): CompetitionForfeitValue {
+  const ack: unknown = JSON.parse(json)
+  if (!isJsonObject(ack) || ack.ok !== true || !isCompetitionForfeitValue(ack.value)
+    || ack.value.idempotent) throw new Error('invalid stored forfeit receipt')
+  return ack.value
 }
 
 function parseStoredMatchExecuteResult(
