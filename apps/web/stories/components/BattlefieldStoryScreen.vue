@@ -1,7 +1,7 @@
 <template>
   <div class="battlefield-story-shell" :class="{ 'app-shell': showSiteHeader }">
     <BattleHeader v-if="showSiteHeader">
-      <button class="story-brand" type="button" aria-label="回到首頁"><img :src="'/header-banner.svg'" alt="五行戰鬥牌"></button>
+      <button class="story-brand" type="button" aria-label="回到大廳"><img :src="'/header-banner.svg'" alt="五行戰鬥牌"></button>
       <nav aria-label="帳號選單"><ThemeSelector /><button type="button">小明 · 帳號設定</button></nav>
     </BattleHeader>
   <main class="battlefield-story-screen game-page" data-in-game="true">

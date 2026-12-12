@@ -575,7 +575,7 @@ export const fastPageTest = base.extend({
       await signInAnonymously(context, 'fast page')
       const page = await context.newPage()
       await gotoAppRoute(page, '/rooms')
-      await expect(page.getByRole('heading', { name: '房間', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
       await use(page)
     } finally {
       await context.close()
@@ -590,7 +590,7 @@ export const test = base.extend({
       await signInAnonymously(context, 'default page')
       const page = await context.newPage()
       await gotoAppRoute(page, '/rooms')
-      await expect(page.getByRole('heading', { name: '房間', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
       await use(page)
     } finally {
       await context.close()

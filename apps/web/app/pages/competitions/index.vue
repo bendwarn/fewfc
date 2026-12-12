@@ -1,6 +1,6 @@
 <template>
   <main class="competition-page workspace-page page-scene page-scene--quiet" data-scene="hall">
-    <PageIntro title="競賽對局・論劍" eyebrow="群英入席" description="建立賽事公告，或輸入賽事 ID 查看隊伍與報名狀態。" back-to="/rooms" back-label="房間大廳" />
+    <PageIntro title="競賽對局・論劍" eyebrow="群英入席" description="建立賽事公告，或輸入賽事 ID 查看隊伍與報名狀態。" back-to="/rooms" back-label="返回大廳" />
 
     <section class="panel lookup-panel" aria-labelledby="competition-lookup-title">
       <div>

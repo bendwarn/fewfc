@@ -216,7 +216,7 @@ fastPageTest('leaving a loading Game route cannot recreate its room session', as
     await expect(page).toHaveURL(new RegExp(`/rooms/${gameId}$`))
     await expect(page.getByRole('heading', { name: '正在載入' })).toBeVisible()
 
-    await page.getByRole('button', { name: '回到首頁' }).click()
+    await page.getByRole('button', { name: '回到大廳' }).click()
     await expect(page).toHaveURL(/\/rooms$/)
   } finally {
     releaseRoomFetch?.()

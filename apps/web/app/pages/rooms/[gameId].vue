@@ -3,7 +3,7 @@
     <div class="route-state-content"><span class="route-spinner" aria-hidden="true" /><h1>正在載入</h1><p>正在恢復房間狀態。</p></div>
   </main>
   <main v-else-if="roomRouteError" class="route-state">
-    <div class="route-state-content"><h1>{{ roomRouteError }}</h1><button class="primary-button" type="button" @click="returnToLobby">返回房間大廳</button></div>
+    <div class="route-state-content"><h1>{{ roomRouteError }}</h1><button class="primary-button" type="button" @click="returnToLobby">返回大廳</button></div>
   </main>
   <main v-else class="game-page" :data-in-game="!roomWaiting">
     <p v-if="invalidCompetitionMode" class="form-error" role="alert">
@@ -66,9 +66,9 @@
             v-else-if="ordinaryRoomMode"
             class="back-button battlefield-back"
             type="button"
-            aria-label="返回房間列表"
-            title="返回房間列表"
-            @click="leaveGame"
+            aria-label="返回大廳"
+            title="返回大廳"
+            @click="returnToLobby"
           >←</button>
           <button
             v-if="ordinaryRoomMode && !roomWaiting && !currentMember"
@@ -1628,10 +1628,6 @@ function expediteSetupReveal() {
   if (!showSetupReveal.value) return
   clearTimeout(setupRevealTimer)
   showSetupReveal.value = false
-}
-
-function leaveGame() {
-  void router.push('/rooms')
 }
 
 function resetRoomRouteState() {

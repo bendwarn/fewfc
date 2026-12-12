@@ -1,6 +1,6 @@
 <template>
   <main class="account-page workspace-page page-scene" data-scene="inn">
-    <PageIntro title="帳號設定" eyebrow="玩家身份" description="管理登入方式。社群帳號只用於登入，不會變更遊戲內名稱。" back-to="/rooms" back-label="房間大廳" />
+    <PageIntro title="帳號設定" eyebrow="玩家身份" description="管理登入方式。社群帳號只用於登入，不會變更遊戲內名稱。" back-to="/rooms" back-label="返回大廳" />
     <section class="setup-card account-card" aria-label="管理登入方式">
       <p v-if="message" class="page-notice page-notice--success" role="status">{{ message }}</p>
       <p v-if="errorMessage" class="page-notice page-notice--error" role="alert">{{ errorMessage }}</p>

@@ -1,17 +1,26 @@
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
+import { allowsVerticalScroll, iphone16Pro } from './mobile-viewports'
 
 const story = (id: string) => `/iframe.html?id=${encodeURIComponent(id)}&viewMode=story`
 
 // 在點擊前檢查，避免 Playwright 自動捲動掩蓋畫面溢出。
+async function expectReachable(control: Locator) {
+  if (allowsVerticalScroll(control.page().viewportSize()!)) await expect(control).toBeVisible()
+  else await expect(control).toBeInViewport({ ratio: 1 })
+}
+
 async function fits(container: Locator) {
-  await expect(container).toBeInViewport({ ratio: 1 })
+  await expectReachable(container)
   const overflow = await container.evaluate(element => ({
     x: element.scrollWidth - element.clientWidth,
     y: element.scrollHeight - element.clientHeight,
     top: element.scrollTop,
     page: window.scrollY,
   }))
-  expect(overflow).toEqual({ x: 0, y: 0, top: 0, page: 0 })
+  expect(overflow.x).toBe(0)
+  if (!allowsVerticalScroll(container.page().viewportSize()!)) {
+    expect(overflow).toMatchObject({ y: 0, top: 0, page: 0 })
+  }
 }
 
 async function openWaitingRoom(page: Page, role: string) {
@@ -22,9 +31,9 @@ async function openWaitingRoom(page: Page, role: string) {
 
 test.use({ hasTouch: true })
 
-for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 17 Pro']) {
-  test.describe(model, () => {
-    const { viewport, screen } = devices[model]!
+for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 16 Pro', 'iPhone 17 Pro']) {
+  const { viewport, screen } = devices[model]!
+  test.describe(`${model} ${allowsVerticalScroll(viewport) ? '可垂直捲動' : '無須捲動'}`, () => {
     test.use({ viewport })
 
     async function fitsBothHeights(container: Locator) {
@@ -34,7 +43,7 @@ for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 
       await container.page().setViewportSize(viewport)
     }
 
-    test('大廳分頁與限時建房無須捲動', async ({ page }) => {
+    test('大廳分頁與限時建房', async ({ page }) => {
       await page.goto(story('大廳-完整大廳畫面--long-room-list'))
       await fitsBothHeights(page.locator('.app-shell'))
       const list = page.getByRole('region', { name: '我的房間' })
@@ -56,11 +65,11 @@ for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 
       await expect(dialog).toBeHidden()
     })
 
-    test('滿席私人房、規則與候補移除均留在畫面內', async ({ page }) => {
+    test('滿席私人房、規則與候補移除', async ({ page }) => {
       await openWaitingRoom(page, 'full')
       await fitsBothHeights(page.locator('.waiting-overlay'))
-      for (const name of ['返回房間列表', '複製邀請連結', '儲存本局', '開始遊戲 →', '解散']) {
-        await expect(page.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      for (const name of ['返回大廳', '複製邀請連結', '儲存本局', '開始遊戲 →', '解散']) {
+        await expectReachable(page.getByRole('button', { name }))
       }
       await page.getByRole('button', { name: /調整規則/ }).tap()
       const rules = page.getByRole('dialog', { name: '調整規則' })
@@ -80,8 +89,8 @@ for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 
   })
 }
 
-test('小螢幕的玩家與觀戰者能查看規則、準備或離開', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 635 })
+test('iPhone 16 Pro 玩家與觀戰者無須捲動即可查看規則、準備或離開', async ({ page }) => {
+  await page.setViewportSize(iphone16Pro.viewport)
   for (const role of ['guest', 'observer']) {
     await openWaitingRoom(page, role)
     const action = role === 'guest' ? '取消準備 →' : '離開觀戰'

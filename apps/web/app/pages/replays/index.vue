@@ -1,6 +1,6 @@
 <template>
   <main class="workspace-page page-scene" data-scene="study">
-      <PageIntro title="重播紀錄" eyebrow="藏局回觀" description="回看每一次出牌，找出戰局轉折的一手。" back-to="/rooms" back-label="房間大廳" />
+      <PageIntro title="重播紀錄" eyebrow="藏局回觀" description="回看每一次出牌，找出戰局轉折的一手。" back-to="/rooms" back-label="返回大廳" />
       <section class="replay-collection" aria-label="重播紀錄">
         <p v-if="replayLoading" class="page-notice" role="status" aria-live="polite">正在載入重播紀錄…</p>
         <p v-if="replayError" class="page-notice page-notice--error" role="alert">{{ replayError }} <button class="ghost-button" type="button" @click="loadReplays">重試</button></p>
@@ -14,7 +14,7 @@
             <button v-else class="ghost-button" type="button" @click="requestDelete(replay.replayId)">刪除</button>
           </div>
         </article>
-        <div v-if="!replays.length && !replayLoading && !replayError" class="page-empty page-surface"><h2>尚未儲存任何重播</h2><p>對局結束後儲存紀錄，就能在這裡再次回顧。</p><button class="secondary-button" @click="returnToLobby">前往房間</button></div>
+        <div v-if="!replays.length && !replayLoading && !replayError" class="page-empty page-surface"><h2>尚未儲存任何重播</h2><p>對局結束後儲存紀錄，就能在這裡再次回顧。</p><button class="secondary-button" @click="returnToLobby">前往大廳</button></div>
       </section>
       <ConfirmDialog :open="Boolean(deleteTarget)" title="刪除此重播？" description="刪除後將無法從你的收藏中觀看這份紀錄。" confirm-label="刪除重播" :busy="deleteBusy" :error="deleteError" @close="deleteTarget = null" @confirm="deleteReplay" />
   </main>

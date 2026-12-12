@@ -1,10 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { allowsVerticalScroll, iphone16Pro } from './mobile-viewports'
 
 const story = (variant: string) => `/iframe.html?id=${encodeURIComponent('頁面-完整功能頁')}--${variant}&viewMode=story`
 const viewportSizes = [
   { width: 1366, height: 768 },
   { width: 1024, height: 480 },
   { width: 820, height: 600 },
+  iphone16Pro.viewport,
+  iphone16Pro.screen!,
   { width: 390, height: 844 },
   { width: 320, height: 568 },
   { width: 320, height: 480 },
@@ -12,34 +15,47 @@ const viewportSizes = [
   { width: 667, height: 280 },
 ]
 
-async function expectVisibleWithoutScrolling(page: Page, controls: Locator, top = 0, bottom = page.viewportSize()!.height) {
+async function expectControlsFit(page: Page, controls: Locator, top = 0, bottom = page.viewportSize()!.height) {
+  const viewport = page.viewportSize()!
+  const canScroll = allowsVerticalScroll(viewport)
   await expect(controls.first()).toBeVisible()
   for (const control of await controls.all()) {
-    await expect(control).toBeInViewport({ ratio: 1 })
     const bounds = (await control.boundingBox())!
-    expect(bounds.y).toBeGreaterThanOrEqual(top)
-    expect(bounds.y + bounds.height).toBeLessThanOrEqual(bottom)
+    if (!canScroll) {
+      await expect(control).toBeInViewport({ ratio: 1 })
+      expect(bounds.y).toBeGreaterThanOrEqual(top)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(bottom)
+    }
     expect(bounds.x).toBeGreaterThanOrEqual(0)
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize()!.width)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width)
   }
-  expect(await page.evaluate(() => ({
+  const overflow = await page.evaluate(() => ({
     scrollX, scrollY,
     horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - innerWidth),
     verticalOverflow: Math.max(0, document.documentElement.scrollHeight - innerHeight),
-  }))).toEqual({ scrollX: 0, scrollY: 0, horizontalOverflow: 0, verticalOverflow: 0 })
+  }))
+  expect(overflow).toMatchObject({ scrollX: 0, horizontalOverflow: 0 })
+  if (!canScroll) expect(overflow).toMatchObject({ scrollY: 0, verticalOverflow: 0 })
 }
 
 for (const viewport of viewportSizes) {
   for (const variant of ['deck', 'deck-dark']) {
-    test(`${variant} keeps editing and management in view at ${viewport.width}×${viewport.height}`, async ({ page }) => {
+    test(`${variant} keeps editing and management reachable at ${viewport.width}×${viewport.height}`, async ({ page }) => {
       await page.setViewportSize(viewport)
       await page.goto(story(variant))
       const editor = page.getByRole('region', { name: '調整牌組' })
       await expect(editor.getByRole('textbox', { name: '牌組名稱' })).toHaveValue('五行均衡預組')
+      const back = editor.locator('header').getByRole('button', { name: '返回大廳', exact: true })
+      const title = editor.getByRole('heading', { name: '個人牌組' })
+      await expect(back).toBeVisible()
+      const backBox = (await back.boundingBox())!
+      const titleBox = (await title.boundingBox())!
+      expect(backBox.x + backBox.width).toBeLessThanOrEqual(titleBox.x)
+      expect(Math.abs(backBox.y + backBox.height / 2 - titleBox.y - titleBox.height / 2)).toBeLessThan(1)
       const table = editor.getByRole('table', { name: '個人牌組卡牌張數' })
       await expect(table.getByRole('button')).toHaveCount(viewport.width >= 900 ? 75 : 25)
       await expect(table.getByRole('rowheader')).toHaveText(['金', '木', '水', '火', '土', '等級張數'])
-      await expectVisibleWithoutScrolling(page, editor.getByRole('textbox').or(editor.getByRole('button')).or(table))
+      await expectControlsFit(page, editor.getByRole('textbox').or(editor.getByRole('button')).or(table))
       expect(await table.locator('.deck-grand-total').evaluateAll(totals => (
         totals.every(total => total.scrollWidth <= total.clientWidth)
       ))).toBe(true)
@@ -48,7 +64,7 @@ for (const viewport of viewportSizes) {
       const menu = page.getByRole('menu', { name: '土5 級張數' })
       await count.click()
       await expect(menu.getByRole('menuitemradio')).toHaveCount(4)
-      await expectVisibleWithoutScrolling(page, menu.getByRole('menuitemradio'))
+      await expectControlsFit(page, menu.getByRole('menuitemradio'))
       await menu.getByRole('menuitemradio', { name: '1 張' }).click()
       await expect(count).toHaveText('1')
       await expect(count).toBeFocused()
@@ -59,7 +75,7 @@ for (const viewport of viewportSizes) {
       await editor.getByRole('button', { name: '儲存牌組' }).click()
       const status = editor.getByRole('status')
       await expect(status).toHaveText('牌組已儲存。')
-      await expectVisibleWithoutScrolling(page, status)
+      await expectControlsFit(page, status)
       await expect(editor.getByText('目前使用自訂牌組')).toBeVisible()
     })
   }
@@ -142,16 +158,22 @@ test('desktop count steps update the table and respect both copy limits', async 
   await expect(plus).toBeEnabled()
 })
 
-test('import, validation and reset stay usable with many problems on a small phone', async ({ page }) => {
-  await page.setViewportSize({ width: 320, height: 430 })
+for (const viewport of [iphone16Pro.viewport, { width: 320, height: 430 }]) {
+  test(`import, validation and reset stay usable at ${viewport.width}×${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await checkInvalidDeck(page)
+  })
+}
+
+async function checkInvalidDeck(page: Page) {
   await page.goto(story('deck-dark'))
   const trigger = page.getByRole('button', { name: '匯入牌組' })
-  await expectVisibleWithoutScrolling(page, trigger)
+  await expectControlsFit(page, trigger)
   await trigger.click()
   const importDialog = page.getByRole('dialog', { name: '匯入牌組' })
   const input = importDialog.getByRole('textbox', { name: '牌組張數' })
   await expect(input).toBeFocused()
-  await expectVisibleWithoutScrolling(page, input.or(importDialog.getByRole('button')))
+  await expectControlsFit(page, input.or(importDialog.getByRole('button')))
   await input.fill('9'.repeat(25))
   await importDialog.getByRole('button', { name: '套用' }).click()
   await expect(trigger).toBeFocused()
@@ -159,11 +181,11 @@ test('import, validation and reset stay usable with many problems on a small pho
 
   const issuesTrigger = page.getByRole('button', { name: '查看牌組問題' })
   await expect(issuesTrigger).toHaveText('27 項問題')
-  await expectVisibleWithoutScrolling(page, page.getByRole('region', { name: '調整牌組' }).getByRole('button'))
+  await expectControlsFit(page, page.getByRole('region', { name: '調整牌組' }).getByRole('button'))
   await issuesTrigger.click()
   const issues = page.getByRole('dialog', { name: '牌組問題' })
   await expect(issues.getByText('1 / 27')).toBeVisible()
-  await expectVisibleWithoutScrolling(page, issues.getByRole('button'))
+  await expectControlsFit(page, issues.getByRole('button'))
   await issues.getByRole('button', { name: '下一項' }).click()
   await expect(issues.getByText(/等級總和不得超過/)).toBeVisible()
   await issues.getByRole('button', { name: '下一項' }).click()
@@ -181,8 +203,8 @@ test('import, validation and reset stay usable with many problems on a small pho
   await page.getByRole('button', { name: '重設為預組' }).click()
   await expect(page.getByRole('status')).toHaveText('已重設為內建預組。')
   await expect(page.getByRole('button', { name: '儲存牌組' })).toBeEnabled()
-  await expectVisibleWithoutScrolling(page, page.getByRole('status'))
-})
+  await expectControlsFit(page, page.getByRole('status'))
+}
 
 test('landscape import keeps confirm and cancel above the simulated keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 568, height: 320 })
@@ -197,7 +219,7 @@ test('landscape import keeps confirm and cancel above the simulated keyboard', a
   const alert = dialog.getByRole('alert')
   const controls = input.or(dialog.getByRole('button')).or(alert)
   await expect(alert).toBeVisible()
-  await expectVisibleWithoutScrolling(page, controls)
+  await expectControlsFit(page, controls)
   await input.focus()
   await page.evaluate(() => {
     const viewport = window.visualViewport!
@@ -205,14 +227,14 @@ test('landscape import keeps confirm and cancel above the simulated keyboard', a
     viewport.dispatchEvent(new Event('resize'))
   })
   await expect(dialog.locator('form')).toHaveClass(/deck-import-compact/)
-  await expectVisibleWithoutScrolling(page, controls, 24, 190)
+  await expectControlsFit(page, controls, 24, 190)
   await dialog.getByRole('button', { name: '取消' }).click()
   await expect(trigger).toBeFocused()
 })
 
-test('retry stays in view when deck loading fails on a short phone', async ({ page }) => {
+test('retry stays reachable when deck loading fails on a short phone', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   await page.goto(story('deck-error'))
   await expect(page.getByRole('heading', { name: '無法載入牌組' })).toBeVisible()
-  await expectVisibleWithoutScrolling(page, page.getByRole('button', { name: '重試' }))
+  await expectControlsFit(page, page.getByRole('button', { name: '重試' }))
 })

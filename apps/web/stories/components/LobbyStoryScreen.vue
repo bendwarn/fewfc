@@ -1,7 +1,7 @@
 <template>
   <div class="app-shell">
     <BattleHeader>
-      <button class="brand" type="button" aria-label="回到首頁"><img class="brand-banner" :src="'/header-banner.svg'" alt="五行戰鬥牌"></button>
+      <button class="brand" type="button" aria-label="回到大廳"><img class="brand-banner" :src="'/header-banner.svg'" alt="五行戰鬥牌"></button>
       <nav class="header-actions" aria-label="帳號選單">
         <ThemeSelector />
         <span class="connection"><i />已連線</span>

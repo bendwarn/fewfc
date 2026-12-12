@@ -1,11 +1,15 @@
 import { expect, fastPageTest, setupFastTwoPlayerGame, test } from './fixtures'
 
-fastPageTest('account menu navigates to the personal deck editor', async ({ page }) => {
+fastPageTest('personal deck editor returns to the lobby from the account menu', async ({ page }) => {
   await page.getByRole('button', { name: /旅人-/ }).click()
   await page.getByRole('button', { name: '個人牌組', exact: true }).click()
 
   await expect(page).toHaveURL('/deck')
   await expect(page.getByRole('heading', { name: '個人牌組' })).toBeVisible()
+
+  await page.getByRole('button', { name: '返回大廳', exact: true }).click()
+  await expect(page).toHaveURL('/rooms')
+  await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
 })
 
 test('default room rules lock preconstructed decks and start personal piles', async ({ browser }) => {

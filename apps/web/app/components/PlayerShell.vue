@@ -1,7 +1,7 @@
 <template>
   <div class="app-shell">
     <BattleHeader>
-      <button class="brand" type="button" aria-label="回到首頁" @click="emit('home')">
+      <button class="brand" type="button" aria-label="回到大廳" @click="emit('home')">
         <img class="brand-banner" :src="'/header-banner.svg'" alt="五行戰鬥牌">
       </button>
 

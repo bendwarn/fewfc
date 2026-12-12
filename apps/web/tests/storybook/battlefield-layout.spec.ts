@@ -269,7 +269,7 @@ test('desktop header reveals on proximity or keyboard focus without moving the b
   expect(await board.boundingBox()).toEqual(before)
   await page.mouse.move(600, 400)
   await expect(header).toHaveCSS('opacity', '0')
-  await header.getByRole('button', { name: '回到首頁' }).focus()
+  await header.getByRole('button', { name: '回到大廳' }).focus()
   await expect(header).toHaveCSS('opacity', '1')
   expect(await board.boundingBox()).toEqual(before)
   await page.emulateMedia({ reducedMotion: 'reduce' })

@@ -6,7 +6,7 @@ for (const width of [1366, 390]) {
   test(`lobby entries and create dialog stay reachable at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto(story('light-lobby'))
-    await expect(page.getByRole('heading', { name: '房間', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
     const publicRooms = await page.getByRole('region', { name: '公開房間' }).boundingBox()
     const myRooms = await page.getByRole('region', { name: '我的房間' }).boundingBox()
     if (width > 900) expect(publicRooms!.y).toBe(myRooms!.y)

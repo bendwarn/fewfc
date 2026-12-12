@@ -9,8 +9,8 @@ test('retains a room dot after the prompt expires and reloads, consuming it only
   const { page, gameId } = room
 
   try {
-    await page.getByRole('button', { name: '回到首頁' }).click()
-    await expect(page.getByRole('heading', { name: '房間', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '回到大廳' }).click()
+    await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
     await expect(page.locator('.connection')).toHaveText('已連線')
     await page.clock.install()
 
@@ -45,13 +45,13 @@ test('retains a room dot after the prompt expires and reloads, consuming it only
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await roomButton.click()
-    await page.getByRole('button', { name: '返回房間大廳' }).click()
+    await page.getByRole('button', { name: '返回大廳' }).click()
     await expect(dot).toBeVisible()
     denyEntry = false
 
     await roomButton.click()
     await expect(page.locator('.waiting-overlay')).toBeVisible()
-    await page.getByRole('button', { name: '回到首頁' }).click()
+    await page.getByRole('button', { name: '回到大廳' }).click()
     await expect(roomButton).toBeVisible()
     await expect(dot).toHaveCount(0)
 
@@ -102,7 +102,7 @@ for (const kind of ['removed', 'dissolved'] as const) {
       await page.clock.runFor(5000)
       await expect(prompt).toBeHidden()
       await page.reload({ waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('heading', { name: '房間', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: '大廳', exact: true })).toBeVisible()
       await expect(prompt).toBeHidden()
     } finally {
       await game.close()

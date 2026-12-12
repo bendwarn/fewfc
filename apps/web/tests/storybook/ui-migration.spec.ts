@@ -205,7 +205,7 @@ test('player menu exposes the deck action and closes on outside click', async ({
   const trigger = page.getByRole('button', { name: '小明的玩家選單' })
   await trigger.click()
   await expect(page.getByRole('button', { name: '個人牌組', exact: true })).toBeVisible()
-  await page.getByRole('heading', { name: '房間', exact: true }).click()
+  await page.getByRole('heading', { name: '大廳', exact: true }).click()
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByRole('button', { name: '個人牌組', exact: true })).toBeHidden()
 })

@@ -52,7 +52,7 @@ test('back navigation preserves the queue across tabs and reconnect fills an exi
     )).toEqual([true, true])
 
     // 同一帳號仍有另一分頁在線時，返回大廳不會使其離線或退出候補。
-    await firstPage.getByRole('button', { name: '返回房間列表', exact: true }).click()
+    await firstPage.getByRole('button', { name: '返回大廳', exact: true }).click()
     await expect(firstPage).toHaveURL(/\/rooms$/)
     const rooms = await responseJson<{ myRooms: Array<{ gameId: string }> }>(first.request.get('/api/games'))
     expect(rooms.myRooms.map(room => room.gameId)).toContain(gameId)
@@ -60,8 +60,8 @@ test('back navigation preserves the queue across tabs and reconnect fills an exi
       { userId: firstId, connected: true }, { userId: secondId, connected: true },
     ])
 
-    await otherTab.getByRole('button', { name: '返回房間列表', exact: true }).click()
-    await secondPage.getByRole('button', { name: '返回房間列表', exact: true }).click()
+    await otherTab.getByRole('button', { name: '返回大廳', exact: true }).click()
+    await secondPage.getByRole('button', { name: '返回大廳', exact: true }).click()
     await expect.poll(async () => (
       (await roomState(hostContext, gameId)).metadata.observers.map(observer => observer.connected)
     )).toEqual([false, false])
@@ -127,7 +127,7 @@ test('finished rooms retain observers through reset without granting player repl
     await expect.poll(async () => (
       (await roomState(hostContext, gameId)).metadata.observers.find(member => member.userId === observerId)?.connected
     )).toBe(true)
-    await observerPage.getByRole('button', { name: '返回房間列表', exact: true }).click()
+    await observerPage.getByRole('button', { name: '返回大廳', exact: true }).click()
     await expect.poll(async () => (
       (await roomState(hostContext, gameId)).metadata.observers.find(member => member.userId === observerId)?.connected
     ), { timeout: 15_000 }).toBe(false)

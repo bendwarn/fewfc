@@ -12,7 +12,8 @@ import {
 describe('site metadata', () => {
   test('uses the brand alone on the homepage and names application routes', () => {
     expect(pageTitle('/')).toBe(SITE_NAME)
-    expect(pageTitle("/rooms")).toBe(`大廳｜${SITE_NAME}`);
+    expect(pageTitle('/rooms')).toBe(`大廳｜${SITE_NAME}`)
+    expect(pageTitle('/rooms/room-7')).toBe(`房間｜${SITE_NAME}`)
     expect(pageTitle("/privacy")).toBe(`隱私權政策｜${SITE_NAME}`);
     expect(pageTitle("/replays/replay-9")).toBe(`重播｜${SITE_NAME}`);
   })

@@ -13,6 +13,9 @@
   <main v-else class="deck-page workspace-page page-scene" data-scene="study">
     <section class="setup-card deck-editor" aria-label="調整牌組">
       <header class="deck-editor-heading">
+        <button class="page-back deck-back" type="button" :disabled="deckBusy" @click="returnToLobby">
+          <DeckActionIcon name="back" />返回大廳
+        </button>
         <h1 class="deck-page-title">個人牌組</h1>
         <div class="deck-name-field">
           <label for="deck-name">牌組名稱</label>
@@ -104,6 +107,12 @@
             :disabled="deckBusy"
             @click="openDeckIssues"
           ><DeckActionIcon name="alert" />{{ deckValidation.errors.length }} 項問題</button>
+          <p
+            v-if="deckFeedback"
+            class="deck-feedback"
+            :class="{ 'deck-feedback-error': deckFeedback.error }"
+            :role="deckFeedback.error ? 'alert' : 'status'"
+          ><DeckActionIcon :name="deckFeedback.error ? 'alert' : 'check'" />{{ deckFeedback.message }}</p>
         </div>
 
         <div class="deck-actions">
@@ -118,25 +127,14 @@
               <DeckActionIcon name="reset" />{{ deckRequest === 'reset' ? '重設中…' : '重設為預組' }}
             </button>
           </div>
-          <div class="deck-primary-actions">
-            <button class="deck-button" type="button" :disabled="deckBusy" @click="returnToLobby">
-              <DeckActionIcon name="back" />返回房間
-            </button>
-            <button
-              class="deck-button"
-              data-tone="primary"
-              type="button"
-              :disabled="deckBusy || !deckValidation.valid"
-              @click="saveDeck"
-            ><DeckActionIcon name="save" />{{ deckRequest === 'save' ? '儲存中…' : '儲存牌組' }}</button>
-          </div>
+          <button
+            class="deck-button"
+            data-tone="primary"
+            type="button"
+            :disabled="deckBusy || !deckValidation.valid"
+            @click="saveDeck"
+          ><DeckActionIcon name="save" />{{ deckRequest === 'save' ? '儲存中…' : '儲存牌組' }}</button>
         </div>
-        <p
-          v-if="deckFeedback"
-          class="deck-feedback"
-          :class="{ 'deck-feedback-error': deckFeedback.error }"
-          :role="deckFeedback.error ? 'alert' : 'status'"
-        ><DeckActionIcon :name="deckFeedback.error ? 'alert' : 'check'" />{{ deckFeedback.message }}</p>
       </div>
     </section>
 
@@ -504,10 +502,11 @@ onMounted(() => {
 .deck-route-state { flex: 1; min-height: 0; }
 .deck-editor-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 360px);
+  grid-template-columns: auto 1fr minmax(0, 360px);
   align-items: center;
   gap: 8px 16px;
 }
+.deck-back { min-height: var(--deck-button-height); gap: 4px; font-size: 14px; white-space: nowrap; }
 .deck-page-title {
   font: 900 clamp(24px, 3.2vw, 36px) / 1.25 var(--font-serif);
 }
@@ -517,7 +516,7 @@ onMounted(() => {
   padding: clamp(14px, 2.3vw, 28px);
 }
 .deck-overview, .deck-actions { display: grid; min-width: 0; gap: var(--deck-gap); }
-.deck-actions { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.deck-actions { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); }
 .deck-name-field, .deck-import-field { display: grid; align-items: center; gap: 6px 10px; }
 .deck-name-field { grid-template-columns: auto minmax(0, 1fr); }
 .deck-name-field label, .deck-import-field label { font-size: 13px; font-weight: 700; }
@@ -693,30 +692,33 @@ onMounted(() => {
   .deck-level-count-label { flex-direction: column; line-height: 1.05; }
 }
 @media (max-width: 649px) {
-  .deck-page { --deck-gap: 8px; --deck-cell-padding: 1px; padding: 10px 10px 12px; }
+  .deck-page { --deck-gap: 8px; --deck-count-height: 44px; --deck-cell-padding: 1px; padding: 10px 10px 12px; }
   .deck-editor { padding: 10px; border-radius: 16px; }
-  .deck-editor-heading, .deck-actions { grid-template-columns: minmax(0, 1fr); }
+  .deck-editor-heading { grid-template-columns: 1fr auto 1fr; gap: 4px; }
+  .deck-name-field { grid-column: 1 / -1; }
+  .deck-actions { grid-template-columns: minmax(0, 1fr); }
   .deck-grid { font-size: 13px; }
   .deck-count-button, .deck-element span { border-radius: 6px; }
 }
 @media (max-width: 900px) {
   .deck-grand-total { flex-direction: column; gap: 0; font-size: 13px; line-height: 1; }
 }
-@media (max-height: 720px) {
+@media (min-width: 540px) and (max-height: 720px) {
   .app-shell:has(> .deck-page) .site-header { min-height: 50px; padding-block: 4px; }
   .app-shell:has(> .deck-page) .brand-banner { max-height: 40px; width: auto; object-fit: contain; }
   .deck-page { --deck-gap: 6px; --deck-button-height: 36px; --deck-count-height: 32px; padding-block: 6px; }
   .deck-page-title { font-size: 25px; }
   .deck-editor { padding-block: 8px; }
 }
-@media (max-height: 600px) {
+@media (min-width: 540px) and (max-height: 600px) {
   .app-shell:has(> .deck-page) .profile-avatar { width: 28px; height: 28px; }
   .deck-page { --deck-gap: 5px; --deck-button-height: 34px; --deck-count-height: 30px; }
   .deck-editor { padding-block: 6px; }
 }
 @media (min-width: 540px) and (max-height: 500px) {
   .deck-editor { grid-template-columns: minmax(0, 1fr) clamp(174px, 32%, 286px); column-gap: 12px; align-items: start; }
-  .deck-editor-heading { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
+  .deck-editor-heading { grid-column: 1 / -1; grid-template-columns: auto 1fr minmax(0, 260px); gap: 12px; }
+  .deck-name-field { grid-column: auto; }
   .deck-overview { padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-glass-stroke); }
   .deck-actions { grid-template-columns: minmax(0, 1fr); }
 }
@@ -725,13 +727,12 @@ onMounted(() => {
   .deck-management-actions .deck-button:last-child { grid-column: 1 / -1; }
   .deck-summary { justify-content: start; }
 }
-@media (max-height: 540px) {
+@media (min-width: 540px) and (max-height: 540px) {
   .app-shell:has(> .deck-page) .site-header { min-height: 44px; padding-block: 2px; }
   .app-shell:has(> .deck-page) .brand-banner { max-height: 34px; }
   .deck-page { --deck-gap: 4px; --deck-button-height: 30px; --deck-count-height: 25px; --deck-cell-padding: 1px; padding-block: 4px; }
   .deck-page-title { font-size: 20px; }
   .deck-editor { padding-block: 5px; }
-  .deck-editor-heading { grid-template-columns: auto minmax(0, 260px); justify-content: space-between; gap: 6px; }
   .deck-name-field { gap: 4px 6px; }
   .deck-name-field label { font-size: 11px; }
   .deck-grid thead th { padding-block: 4px; }
@@ -743,7 +744,7 @@ onMounted(() => {
 @media (min-width: 540px) and (max-height: 360px) {
   .deck-page { --deck-count-height: 24px; padding-block: 2px; }
   .deck-editor { padding-block: 4px; }
-  .deck-name-field input { min-height: 26px; }
+  .deck-back, .deck-name-field input { min-height: 26px; }
   .deck-grid thead th { padding-block: 2px; font-size: 11px; }
   .modal-shell > .modal-shell-panel.deck-dialog-panel:has(.deck-import-dialog) { width: min(520px, 100%); }
   .deck-import-dialog:not(.deck-import-compact) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

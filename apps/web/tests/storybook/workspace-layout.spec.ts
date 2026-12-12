@@ -20,6 +20,9 @@ for (const width of [1366, 390]) {
           expect(box!.x).toBeGreaterThanOrEqual(0)
           expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1)
         }
+        if (screen === 'account' || screen === 'replays' || screen === 'competition') {
+          await expect(page.getByRole('link', { name: /返回大廳/ })).toHaveAttribute('href', '/rooms')
+        }
         if (screen === 'deck') {
           await expect(page.getByRole('textbox', { name: '牌組名稱' })).toHaveValue('五行均衡預組')
           const count = page.getByRole('button', { name: /^金1級張數/ })

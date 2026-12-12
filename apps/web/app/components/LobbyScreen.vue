@@ -4,7 +4,7 @@
       <div class="lobby-heading">
         <div class="lobby-intro">
           <span class="lobby-eyebrow"><i aria-hidden="true">✦</i> 五行之間 · 以牌會友</span>
-          <h1>房間</h1>
+          <h1>大廳</h1>
           <p>尋一位對手，或邀好友展開切磋。</p>
           <p class="lobby-intro-note">選擇公開房間，或輸入房間代碼加入對局。</p>
         </div>
