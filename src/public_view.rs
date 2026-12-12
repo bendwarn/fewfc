@@ -3,9 +3,9 @@
 use crate::domain::{
     CardInstanceId, ChoiceId, CounterEffect, Element, FormationSuppression, GameEvent, GameState,
     GameStatus, JianghuState, LimitedUse, PendingChoice, PendingChoiceKind, PendingResolution,
-    Phase, Player, PlayerId, PlayerProfession, PlayerShield, PlayerStarHistory, RandomnessDeck,
-    RandomnessOperation, RuleModuleId, ScheduledEcho, ScheduledPlantEarth, StatusEffect, TeamHp,
-    TeamStar,
+    Phase, Player, PlayerHand, PlayerId, PlayerProfession, PlayerShield, PlayerStarHistory,
+    RandomnessDeck, RandomnessOperation, RuleModuleId, ScheduledEcho, ScheduledPlantEarth,
+    StatusEffect, TeamHp, TeamStar,
 };
 use serde::{Deserialize, Serialize};
 
@@ -413,11 +413,7 @@ pub fn state_for(state: &GameState, viewer: Viewer) -> PublicGameState {
             .iter()
             .map(|hand| PublicPlayerHand {
                 player: hand.player.clone(),
-                cards: public_cards(
-                    &hand.cards,
-                    policy.can_see_player_hidden_cards(&hand.player),
-                    &state.exposed_foreign_cards,
-                ),
+                cards: public_hand_cards(state, hand, &policy),
             })
             .collect(),
         deck_count: state.deck.len(),
@@ -1064,6 +1060,38 @@ fn pending_choice_presentation(resolution: &PendingResolution) -> PublicPendingC
         PendingResolution::PouchSheepStealingChoice => Presentation::SheepStealing,
         _ => unreachable!("non-choice resolution cannot own a Pending Choice"),
     }
+}
+
+fn public_hand_cards(
+    state: &GameState,
+    hand: &PlayerHand,
+    policy: &RedactionPolicy,
+) -> PublicCardRefs {
+    let visible = policy.can_see_player_hidden_cards(&hand.player);
+    // 職業抽牌沿用手牌區暫存待選牌。先按實例排除，避免回收的公開牌提前出現在手牌。
+    if matches!(
+        state.pending_resolution,
+        Some(
+            PendingResolution::HeroRevelationKeepOne
+                | PendingResolution::JianghuAzureCloudStepReturnOne
+                | PendingResolution::ConfluenceClearWindKeepCards
+        )
+    ) && let Some(PendingChoice {
+        player,
+        kind: PendingChoiceKind::Card { cards, .. },
+        ..
+    }) = &state.pending_choice
+        && player == &hand.player
+    {
+        let retained: Vec<_> = hand
+            .cards
+            .iter()
+            .copied()
+            .filter(|id| !cards.contains(id))
+            .collect();
+        return public_cards(&retained, visible, &state.exposed_foreign_cards);
+    }
+    public_cards(&hand.cards, visible, &state.exposed_foreign_cards)
 }
 
 fn public_cards(

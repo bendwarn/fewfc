@@ -84,7 +84,7 @@ multiModulePlayerDetailState.coveredPassives = [{
   starSubstitution: null,
 }]
 multiModulePlayerDetailState.playerDecks = [
-  { player: 'alice', cards: { kind: 'partiallyKnown', cards: [exampleCards[1]!, null] } },
+  { player: 'alice', cards: { kind: 'partiallyKnown', cards: [{ id: 4, label: '金 1', element: 'Metal', level: 1, secretStrategies: [] }, null] } },
   { player: 'bob', cards: { kind: 'hidden', count: 10 } },
 ]
 multiModulePlayerDetailState.jianghuStates = [{
@@ -216,6 +216,7 @@ export const FourPlayerPlayerView: Story = {
     const actingSeat = canvasElement.querySelector('.player-seat[aria-current="true"]')
     await expect(actingSeat?.getAttribute('aria-label')).toContain('小華，對方')
     await expect(actingSeat).toHaveAttribute('aria-current', 'true')
+    if (!actingSeat) throw new Error('找不到目前回合的玩家座位')
     const actingStyle = window.getComputedStyle(actingSeat)
     await expect(actingStyle.boxShadow).not.toBe('none')
     await expect(canvasElement.querySelector('.seat-bottom')?.getAttribute('aria-label')).toContain('小明，我方')
@@ -323,7 +324,7 @@ export const MultiModulePlayerDetail: Story = {
     await expect(aliceFacts).toHaveTextContent('木 1')
     await expect(aliceFacts).toHaveTextContent('2 張')
     await expect(aliceFacts).toHaveTextContent('尋墨客')
-    await expect([...aliceFacts.querySelectorAll('dt')].some(label => label.textContent === '公開牌')).toBe(true)
+    await expect([...aliceFacts.querySelectorAll('dt')].some(label => label.textContent === '牌堆中的公開牌')).toBe(true)
     const professionHeading = within(aliceDetail).getByRole('heading', { name: '職業能力' })
     const abilities = within(professionHeading.parentElement!).getAllByRole('listitem')
     await expect(abilities.map(ability => ability.textContent)).toEqual(['觀星', '借勢'])
@@ -352,7 +353,7 @@ export const MultiModulePlayerDetail: Story = {
     await expect(bobFactLabels).not.toContain('星辰')
     await expect(bobFactLabels).not.toContain('精靈')
     await expect(bobFactLabels).not.toContain('圖騰')
-    await expect(bobFactLabels).not.toContain('公開牌')
+    await expect(bobFactLabels).not.toContain('牌堆中的公開牌')
     await expect(bobFacts.textContent).not.toContain('木 2')
   },
 }
@@ -450,7 +451,7 @@ export const TerminalFormation: Story = {
   }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const resultPanel = canvasElement.querySelector('.formation-field .result-panel')
+    const resultPanel = canvasElement.querySelector<HTMLElement>('.formation-field .result-panel')
     if (!resultPanel) throw new Error('終局結算應顯示在陣法區')
     await expect(resultPanel).toBeVisible()
     await expect(canvasElement.querySelectorAll('.board-center > .result-panel')).toHaveLength(0)

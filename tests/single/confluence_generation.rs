@@ -8,7 +8,7 @@ use fewfc::domain::{
     SPIRIT_MODULE_ID, STAR_MODULE_ID, SpiritKind, SpiritSkill, TargetDecl, TeamId,
     TrustedRandomnessAnswer,
 };
-use fewfc::public_view::{PublicGameEvent, Viewer, event_for, state_for};
+use fewfc::public_view::{PublicCardRefs, PublicGameEvent, Viewer, event_for, state_for};
 use fewfc::rules::{OfficialRules, PlayableAction};
 mod support;
 use support::record as play;
@@ -216,7 +216,7 @@ fn clear_wind_ten_thousand_miles_game(
     );
     let used_cards = hand[..4].to_vec();
     let remaining_card = hand[4];
-    let drawn_cards = game
+    let supply = game
         .card_instances
         .iter()
         .filter(|instance| {
@@ -228,13 +228,10 @@ fn clear_wind_ten_thousand_miles_game(
                 && !hand.contains(&instance.instance)
         })
         .map(|instance| instance.instance)
-        .take(10)
         .collect::<Vec<_>>();
-    assert_eq!(drawn_cards.len(), 10);
+    let drawn_cards = supply[..10].to_vec();
     set_hand(&mut game, hand);
-    let deck = game.deck_for_mut(&player).unwrap();
-    deck.clear();
-    deck.extend(drawn_cards.iter().copied());
+    *game.deck_for_mut(&player).unwrap() = supply;
 
     (game, player, used_cards, remaining_card, drawn_cards)
 }
@@ -455,6 +452,64 @@ fn clear_wind_recycles_discard_when_the_deck_is_empty_without_exposing_its_resol
 }
 
 #[test]
+fn clear_wind_pending_draw_is_separate_from_the_hand_until_cards_are_kept() {
+    use fewfc::domain::PendingChoiceKind;
+    use fewfc::public_view::PublicPendingChoice;
+
+    for personal_deck in [false, true] {
+        let (initial, player, used_cards, spare, drawn_cards) =
+            clear_wind_ten_thousand_miles_game(personal_deck);
+        let assert_hidden_count = |game: &GameState, count| {
+            let view = state_for(game, Viewer::Player(PlayerId::new("p1")));
+            let hand = view
+                .hands
+                .iter()
+                .find(|hand| hand.player == player)
+                .unwrap();
+            assert_eq!(hand.cards, PublicCardRefs::Hidden { count });
+        };
+
+        for held in [4, 5] {
+            let mut game = initial.clone();
+            if held == 4 {
+                assert_eq!(game.hand_mut(&player).unwrap().pop(), Some(spare));
+                game.deck_for_mut(&player).unwrap().push(spare);
+            }
+            assert_hidden_count(&game, held);
+            // 晴風萬里先打出 4 張，再抽 10 張待選。
+            request_clear_wind_ten_thousand_miles(&mut game, &player, used_cards.clone());
+            let remaining = held - 4;
+            assert_hidden_count(&game, remaining);
+            for viewer in [Viewer::Player(player.clone()), Viewer::Replay] {
+                let view = state_for(&game, viewer);
+                let hand = view
+                    .hands
+                    .iter()
+                    .find(|hand| hand.player == player)
+                    .unwrap();
+                assert_eq!(hand.cards, PublicCardRefs::Known(vec![spare; remaining]));
+                assert!(
+                    matches!(view.pending_choice, Some(PublicPendingChoice::Visible {
+                    choice: PendingChoiceKind::Card { cards, .. }, ..
+                }) if cards == drawn_cards)
+                );
+            }
+
+            for kept in 0..=5 - remaining {
+                let mut resolved = game.clone();
+                let answer = ChoiceAnswer::Cards {
+                    cards: drawn_cards[..kept].to_vec(),
+                };
+                for event in answer_choice(&game, player.clone(), answer).unwrap() {
+                    apply_event(&mut resolved, &event);
+                }
+                assert_hidden_count(&resolved, remaining + kept);
+            }
+        }
+    }
+}
+
+#[test]
 fn clear_wind_ten_thousand_miles_limits_kept_cards_and_discards_unselected_shared_cards() {
     let (mut game, player, used_cards, remaining_card, drawn_cards) =
         clear_wind_ten_thousand_miles_game(false);
@@ -644,16 +699,50 @@ fn clear_wind_ten_thousand_miles_discards_personal_deck_cards_to_their_origin_pi
     let drawn = record.state().deck_for(&p1).unwrap()[..10].to_vec();
     assert_eq!(drawn[0], foreign);
     assert!(record.state().exposed_foreign_cards.contains(&foreign));
+    let held = record.state().hand(&p1).unwrap().len();
+    let observer_hand = |state: &GameState| {
+        state_for(state, Viewer::Observer)
+            .hands
+            .into_iter()
+            .find(|hand| hand.player == p1)
+            .unwrap()
+            .cards
+    };
+    assert_eq!(
+        observer_hand(record.state()),
+        PublicCardRefs::Hidden { count: held }
+    );
     play::perform(
         &mut record,
         &p1,
         "confluence:clear-wind-ten-thousand-miles",
         &numbers(&[2, 8, 9, 10]),
     );
+    // 回收的公開牌還在待選區。只有確定保留，才標為已公開手牌。
+    assert_eq!(
+        observer_hand(record.state()),
+        PublicCardRefs::Hidden { count: held - 4 }
+    );
+    let mut kept = record.clone();
+    play::answer(
+        &mut kept,
+        &p1,
+        ChoiceAnswer::Cards {
+            cards: vec![foreign],
+        },
+    );
+    assert!(
+        matches!(observer_hand(kept.state()), PublicCardRefs::PartiallyKnown { cards }
+        if cards.len() == held - 3 && cards.iter().flatten().copied().collect::<Vec<_>>() == [foreign])
+    );
     let events = play::answer(&mut record, &p1, ChoiceAnswer::Cards { cards: vec![] });
     assert!(events.iter().any(|event| matches!(event, GameEvent::CardsMoved { card_moves }
         if card_moves.len() == drawn.len() && card_moves.iter().all(|movement| movement.to
             == CardZone::PlayerDiscard(if movement.card == foreign { p2.clone() } else { p1.clone() })))));
+    assert_eq!(
+        observer_hand(record.state()),
+        PublicCardRefs::Hidden { count: held - 4 }
+    );
     assert!(record.state().discard_for(&p2).unwrap().contains(&foreign));
     assert!(!record.state().discard_for(&p1).unwrap().contains(&foreign));
     assert!(

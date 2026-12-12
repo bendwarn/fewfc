@@ -351,6 +351,69 @@ fn completion_contract_rejects_extra_fields_in_three_rule_modules() {
 }
 
 #[test]
+fn profession_draws_join_the_public_hand_only_if_kept() {
+    use fewfc::domain::ChoiceAnswer;
+    use fewfc::public_view::{PublicCardRefs, Viewer, state_for};
+
+    let player = PlayerId::new("p1");
+    for (profession, ability, draw_count) in [
+        ("jianghu:ink-seeker", "jianghu:azure-cloud-step", 2),
+        ("saint", "revelation", 3),
+    ] {
+        let mut game = state();
+        set_profession(&mut game, profession);
+        let hand = (1..=5)
+            .map(|level| card(&game, Element::Wood, level, &[]))
+            .collect::<Vec<_>>();
+        let cost = hand[3];
+        game.deck = game
+            .card_instances
+            .iter()
+            .map(|entry| entry.instance)
+            .filter(|id| !hand.contains(id))
+            .collect();
+        let selected = game.deck[0];
+        let deck_size = game.deck.len();
+        set_hand(&mut game, hand);
+
+        for event in activate(&game, ability, vec![cost], None, None, None).unwrap() {
+            apply_event(&mut game, &event);
+        }
+        let assert_opponent_view = |game: &GameState, count, deck_count| {
+            let opponent = state_for(game, Viewer::Player(PlayerId::new("p2")));
+            let shown = opponent
+                .hands
+                .iter()
+                .find(|hand| hand.player == player)
+                .unwrap();
+            assert_eq!(shown.cards, PublicCardRefs::Hidden { count });
+            assert_eq!(opponent.deck_count, deck_count);
+        };
+        assert_opponent_view(&game, 4, deck_size - draw_count);
+
+        let answer = Command::AnswerChoice {
+            player: player.clone(),
+            choice_id: game.pending_choice.as_ref().unwrap().choice_id,
+            answer: ChoiceAnswer::Cards {
+                cards: vec![selected],
+            },
+        };
+        for event in handle_command(&game, answer).unwrap() {
+            apply_event(&mut game, &event);
+        }
+        assert!(game.pending_choice.is_none());
+        if ability == "jianghu:azure-cloud-step" {
+            assert_eq!(game.deck.first(), Some(&selected));
+            assert!(!game.hand(&player).unwrap().contains(&selected));
+            assert_opponent_view(&game, 4, deck_size - 1);
+        } else {
+            assert!(game.hand(&player).unwrap().contains(&selected));
+            assert_opponent_view(&game, 5, deck_size - 3);
+        }
+    }
+}
+
+#[test]
 fn azure_short_deck_shuffle_includes_the_just_discarded_cost_then_resumes_to_choice() {
     let mut game = state();
     assert!(!game.has_rule_module(PERSONAL_DECK_MODULE_ID));

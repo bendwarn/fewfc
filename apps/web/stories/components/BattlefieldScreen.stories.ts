@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { defineComponent, onBeforeUnmount, type Component } from 'vue'
+import { onBeforeUnmount, type Component } from 'vue'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import BattlefieldStoryScreen from './BattlefieldStoryScreen.vue'
 import { createExampleGameState, createFourPlayerGameState, exampleCards } from '../fixtures/components'
@@ -17,7 +17,11 @@ const visualHand: PublicCard[] = [
 ]
 
 // 固定呈現五張手牌與三張陣法牌，供整頁比例及窄版捲動驗收。
-function woodVisualState(fourPlayers = false, handCount = 5) {
+function woodVisualState({ fourPlayers = false, handCount = 5, opponentCount = 4 }: {
+  fourPlayers?: boolean
+  handCount?: 5 | 10
+  opponentCount?: 4 | 5
+} = {}) {
   const state = fourPlayers ? fourPlayerLiveState() : createExampleGameState()
   state.status = 'InProgress'
   state.environment = 'Wood'
@@ -31,7 +35,7 @@ function woodVisualState(fourPlayers = false, handCount = 5) {
     player: player.id,
     cards: player.id === 'alice'
       ? { kind: 'known', cards: Array.from({ length: handCount }, (_, index) => ({ ...visualHand[index % visualHand.length]!, id: 11 + index })) }
-      : { kind: 'hidden', count: 4 },
+      : { kind: 'hidden', count: opponentCount },
   }))
   state.previousTurnFormation = {
     player: 'bob',
@@ -132,7 +136,7 @@ motionAcceptanceState.previousTurnFormation = {
 }
 
 function themeDecorator(theme: 'light' | 'dark') {
-  return (story: Component): Component => defineComponent({
+  return (story: Component) => ({
     components: { story },
     setup() {
       const previousTheme = document.documentElement.dataset.theme
@@ -278,13 +282,13 @@ export const WoodTwoPlayerVisual: Story = {
 }
 
 export const WoodFourPlayerVisual: Story = {
-  args: { state: woodVisualState(true) },
+  args: { state: woodVisualState({ fourPlayers: true }) },
   decorators: [darkThemeDecorator],
 }
 
 export const LongHandVisual: Story = {
   args: {
-    state: woodVisualState(true, 10),
+    state: woodVisualState({ fourPlayers: true, handCount: 10 }),
     displayNames: { ...displayNames, alice: '名字很長的五行旅人', bob: '另一位名字很長的旅人' },
   },
   decorators: [darkThemeDecorator],
@@ -300,17 +304,48 @@ export const TwoPlayerAlwaysExpanded: Story = {
   decorators: [darkThemeDecorator],
 }
 
-const manyOpponentCards = woodVisualState(true)
-manyOpponentCards.currentPlayer = 'bob'
-manyOpponentCards.hands.find(hand => hand.player === 'bob')!.cards = { kind: 'hidden', count: 14 }
-manyOpponentCards.professions = [{ player: 'bob', id: 'ink-seeker', name: '尋墨客', abilities: ['觀星', '借勢'] }]
-manyOpponentCards.shields = [{ player: 'bob', value: 20 }]
-manyOpponentCards.teamStars = [{ team: 'moon', star: 'Metal' }]
-manyOpponentCards.starHistories = [{ player: 'bob', stars: ['Fire', 'Earth', 'Metal'] }]
-manyOpponentCards.spirits = [{ player: 'bob', spirit: 'Fire', power: 2 }]
-manyOpponentCards.pouches = [{ owner: 'bob', card: null }]
+function personalDuel() {
+  const state = woodVisualState({ opponentCount: 5 })
+  state.enabledRuleModules = ['personal-deck']
+  state.playerDecks = state.turnOrder.map(player => ({ player, cards: { kind: 'hidden' as const, count: 24 } }))
+  return state
+}
+
+const retrievedDiscard = personalDuel()
+retrievedDiscard.currentPlayer = 'bob'
+retrievedDiscard.phase = 'ActiveEffects'
+retrievedDiscard.enabledRuleModules.push('discard-retrieval')
+retrievedDiscard.playerDecks.find(deck => deck.player === 'bob')!.cards = {
+  kind: 'partiallyKnown',
+  cards: [exampleCards[0]!, ...Array<null>(24).fill(null)],
+}
+export const TwoPlayerFullOpponentHand: Story = {
+  args: { state: retrievedDiscard },
+  decorators: [darkThemeDecorator],
+}
+
+const clearWind = personalDuel()
+clearWind.enabledRuleModules.push('star', 'five-directions-legend', 'hero-schools', 'confluence-generation')
+clearWind.currentPlayer = 'bob'
+clearWind.professions = [{ player: 'bob', id: 'confluence:clear-wind-envoy', name: '晴風使', abilities: ['順風'] }]
+clearWind.pendingChoice = { visibility: 'hidden', player: 'bob', reason: { type: 'clearWindTenThousandMiles' } }
+clearWind.hands.find(hand => hand.player === 'bob')!.cards = { kind: 'hidden', count: 1 }
+clearWind.playerDecks.find(deck => deck.player === 'bob')!.cards = { kind: 'hidden', count: 24 - 10 }
+export const TwoPlayerClearWindChoice: Story = {
+  args: { state: clearWind },
+  decorators: [darkThemeDecorator],
+}
+
+const expandedOpponent = woodVisualState({ fourPlayers: true, opponentCount: 5 })
+expandedOpponent.currentPlayer = 'bob'
+expandedOpponent.professions = [{ player: 'bob', id: 'ink-seeker', name: '尋墨客', abilities: ['觀星', '借勢'] }]
+expandedOpponent.shields = [{ player: 'bob', value: 20 }]
+expandedOpponent.teamStars = [{ team: 'moon', star: 'Metal' }]
+expandedOpponent.starHistories = [{ player: 'bob', stars: ['Fire', 'Earth', 'Metal'] }]
+expandedOpponent.spirits = [{ player: 'bob', spirit: 'Fire', power: 2 }]
+expandedOpponent.pouches = [{ owner: 'bob', card: null }]
 export const ExpandedOpponentHand: Story = {
-  args: { state: manyOpponentCards, showMotionDemo: true },
+  args: { state: expandedOpponent, showMotionDemo: true },
   decorators: [darkThemeDecorator],
 }
 
@@ -363,8 +398,7 @@ export const MotionAcceptance: Story = {
       }
       const differences = after.flatMap((entry, index) => {
         const expected = before[index]
-        if (!expected) return [{ expected, actual: entry }]
-        const matches = Object.entries(entry).every(([key, actual]) => {
+        const matches = expected && Object.entries(entry).every(([key, actual]) => {
           const prior = (expected as Record<string, unknown>)[key]
           return typeof actual === 'number' && typeof prior === 'number'
             ? Math.abs(actual - prior) < 0.5

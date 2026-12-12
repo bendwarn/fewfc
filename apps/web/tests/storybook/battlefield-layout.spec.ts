@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { iphone16Pro } from './mobile-viewports'
 
 const fourPlayerStory = '/iframe.html?id=%E5%B0%8D%E5%B1%80-%E6%88%B0%E5%A0%B4%E6%A3%8B%E7%9B%A4--four-player-player-view&viewMode=story'
 const twoPlayerStory = '/iframe.html?id=%E5%B0%8D%E5%B1%80-%E6%88%B0%E5%A0%B4%E6%A3%8B%E7%9B%A4--two-player-live&viewMode=story'
@@ -31,7 +32,7 @@ for (const { story, width, left, right } of [
   })
 }
 
-for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768 }, iphone16Pro.viewport, { width: 390, height: 844 }]) {
   test(`composed battlefield keeps selected cards and actions reachable at ${viewport.width}`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.goto(visualStory('wood-two-player-visual'))
@@ -54,6 +55,11 @@ for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768
     const firstBack = await page.locator('.seat-top .seat-hand-backs img').first().boundingBox()
     const ownFirstCard = await cards.first().boundingBox()
     expect(Math.abs(firstBack!.x - ownFirstCard!.x)).toBeLessThan(1)
+    const secondBack = await page.locator('.seat-top .seat-hand-backs img').nth(1).boundingBox()
+    expect(firstBack!.height).toBeGreaterThanOrEqual(56)
+    expect(firstBack!.height).toBeLessThan(ownFirstCard!.height)
+    expect(firstBack!.width / firstBack!.height).toBeCloseTo(2 / 3, 1)
+    expect(secondBack!.x).toBeGreaterThanOrEqual(firstBack!.x + firstBack!.width)
     if (viewport.width > 900) {
       const opponent = await page.locator('.seat-top').boundingBox()
       const formation = await page.locator('.formation-field').boundingBox()
@@ -89,6 +95,45 @@ for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0)
   })
 }
+
+for (const { story, count } of [
+  { story: 'two-player-full-opponent-hand', count: 5 },
+  { story: 'two-player-clear-wind-choice', count: 1 },
+]) {
+  for (const viewport of [iphone16Pro.viewport, { width: 901, height: 768 }, { width: 1024, height: 941 }, { width: 1366, height: 768 }]) {
+    test(`雙人對戰的對手有 ${count} 張手牌時，牌背仍可辨識且不遮住個人牌堆（${viewport.width}px）`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await page.goto(visualStory(story))
+      const seat = page.locator('.seat-top')
+      const hand = seat.getByRole('img', { name: `小華的手牌 ${count} 張` })
+      await expect(hand.locator('img')).toHaveCount(count)
+      await expect(seat.getByRole('button', { name: /公開手牌/ })).toHaveCount(0)
+      if (story === 'two-player-clear-wind-choice') {
+        await expect(page.locator('.turn-phase')).toHaveText('晴風萬里選牌中')
+      }
+      const row = (await seat.boundingBox())!
+      const pile = (await seat.locator('.seat-discard-control').boundingBox())!
+      const cards = await hand.locator('img').evaluateAll(images => images.map(img => img.getBoundingClientRect()))
+      expect(cards[0]!.height).toBeGreaterThanOrEqual(56)
+      expect(cards[0]!.top).toBeGreaterThanOrEqual(row.y)
+      expect(cards[0]!.bottom).toBeLessThanOrEqual(row.y + row.height)
+      expect(cards.at(-1)!.right).toBeLessThanOrEqual(pile.x)
+      for (let i = 1; i < cards.length; i++) {
+        expect(cards[i]!.left - cards[i - 1]!.left).toBeGreaterThanOrEqual(8)
+      }
+      expect(await hand.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    })
+  }
+}
+
+test('回收牌在個人牌堆頂時，詳情只把它列為牌堆公開牌', async ({ page }) => {
+  await page.setViewportSize(iphone16Pro.viewport)
+  await page.goto(visualStory('two-player-full-opponent-hand'))
+  await page.getByRole('button', { name: '查看小華的詳細資訊' }).click()
+  const detail = page.getByRole('dialog', { name: '小華的對局資訊' })
+  await expect(detail.locator('.player-detail-facts > div').filter({ hasText: '牌堆中的公開牌' }).locator('dd')).toHaveText('火 3')
+  await expect(detail.getByRole('region', { name: '已公開手牌' })).toHaveCount(0)
+})
 
 for (const width of [1024, 1366, 1672]) {
   test(`desktop long hand fits without scrolling at ${width}`, async ({ page }) => {
@@ -201,7 +246,7 @@ for (const width of [1366, 390]) {
     const active = opponents.filter({ has: page.locator('.seat-hand-backs') })
     await expect(active).toHaveCount(1)
     await expect(active).toHaveAttribute('aria-current', 'true')
-    await expect(active.locator('.seat-hand-backs img')).toHaveCount(14)
+    await expect(active.locator('.seat-hand-backs img')).toHaveCount(5)
     await expect(active.locator('.compact-hand-count')).toHaveCount(0)
     await expect(opponents.filter({ hasNot: page.locator('.seat-hand-backs') }).locator('.compact-hand-count')).toHaveCount(2)
     const before = await opponents.evaluateAll(es => es.map(e => {

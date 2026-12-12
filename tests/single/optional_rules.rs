@@ -414,8 +414,14 @@ fn assert_radiance_discard_retrieval(setup: GameSetup) {
         interaction.state().phase,
         fewfc::domain::Phase::ActiveEffects
     );
+    let observer = interaction.public_view(Viewer::Observer).unwrap();
+    let hand = observer
+        .hands
+        .iter()
+        .find(|hand| hand.player == p2)
+        .unwrap();
+    assert_eq!(hand.cards, PublicCardRefs::Hidden { count: 5 });
     if personal_deck {
-        let observer = interaction.public_view(Viewer::Observer).unwrap();
         assert!(matches!(
             &observer.player_decks.iter().find(|pile| pile.player == p2).unwrap().cards,
             PublicCardRefs::PartiallyKnown { cards } if cards.first() == Some(&Some(turn_draw_discard))

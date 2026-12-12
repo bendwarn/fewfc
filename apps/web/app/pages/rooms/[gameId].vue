@@ -1021,7 +1021,7 @@ import WaitingRoomSection from '~/components/WaitingRoomSection.vue'
 import RoomOperationClock from '~/components/RoomOperationClock.vue'
 import RoomChoiceDialog from '~/components/RoomChoiceDialog.vue'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
-import { presentPendingChoice } from '~/lib/pending-choice-presentation'
+import { pendingDrawStatus, presentPendingChoice } from '~/lib/pending-choice-presentation'
 import { presentDirectSecretStrategyAction, presentDiscardRetrievalAction, presentPlayableAction, presentSecretStrategyOption } from '~/lib/action-detail-presentation'
 import { splitEarthChoiceKey, usesSplitEarthFormationGroups } from '#shared/utils/split-earth-formation-choice'
 import { roomRouteResult } from '~/lib/navigation'
@@ -2369,7 +2369,7 @@ function environmentLabel(value: PublicGameState['environment']): string {
 
 function pendingChoiceLabel(choice: PublicGameState['pendingChoice']): string {
   if (!choice) return '等待選擇'
-  return presentPendingChoice(choice.reason)
+  return pendingDrawStatus(choice) ?? presentPendingChoice(choice.reason)
 }
 
 function formationChoiceLabel(formationId: string): string {

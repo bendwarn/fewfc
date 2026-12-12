@@ -1,5 +1,15 @@
-import type { PendingChoicePresentation } from '../types/fewfc'
+import type { PendingChoicePresentation, PublicPendingChoice } from '../types/fewfc'
 import { echoMelodyLabels } from './echo-presentation'
+
+export function pendingDrawStatus(choice: PublicPendingChoice): string | undefined {
+  if (choice.visibility !== 'hidden') return
+  switch (choice.reason.type) {
+    case 'revelation': return '啟示選牌中'
+    case 'azureCloudStep': return '青雲步選牌中'
+    case 'clearWindTenThousandMiles': return '晴風萬里選牌中'
+    default: return undefined
+  }
+}
 
 export function presentPendingChoice(presentation: PendingChoicePresentation): string {
   switch (presentation.type) {
@@ -7,7 +17,7 @@ export function presentPendingChoice(presentation: PendingChoicePresentation): s
     case 'holyWind': return '聖風：選擇一張最高等級牌加入手牌'
     case 'chaos': return '混沌：選擇手牌放回牌堆最上方'
     case 'revelation': return '啟示：從抽出的三張牌中選擇一張'
-    case 'azureCloudStep': return '蒼雲步：選擇一張抽到的牌放回牌組'
+    case 'azureCloudStep': return '青雲步：選擇一張抽到的牌放回牌堆頂'
     case 'clearWind': return '晴風：選擇此牌則放回牌堆最上方'
     case 'clearWindTenThousandMiles': return '晴風萬里：選擇要保留的牌'
     case 'mirrorResonance': return '鏡鳴：選擇對方一張手牌捨棄'

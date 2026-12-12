@@ -3476,6 +3476,70 @@ fn choosing_turn_discard_rejects_cards_not_drawn_this_turn() {
 }
 
 #[test]
+fn official_deal_and_turn_draw_keep_hands_within_five_even_with_draw_bonuses() {
+    use fewfc::domain::RuleVersion;
+    use fewfc::rules::OfficialRules;
+
+    let rules = OfficialRules::new();
+    let seats = [("p1", "a"), ("p2", "b"), ("p3", "a"), ("p4", "b")];
+    for version in [RuleVersion::V5_16, RuleVersion::V5_17] {
+        for players in [2, 4] {
+            let table = bare_team_setup(&seats[..players]);
+            let setup = rules
+                .configure_versioned_game_with_decks(
+                    version,
+                    table.players,
+                    table.turn_order,
+                    vec![],
+                    vec![],
+                )
+                .unwrap();
+            let deck = rules.official_deck_order(&setup).unwrap();
+            let record = GameRecord::start(setup, deck).unwrap();
+            let start = record.state();
+            assert_eq!(start.hand_limit, 5);
+            for (index, player) in start.turn_order.iter().enumerate() {
+                assert_eq!(
+                    start.hand(player).unwrap().len(),
+                    if index == 0 { 4 } else { 5 }
+                );
+            }
+
+            let player = &start.turn_order[1];
+            for held in 0..=5 {
+                for bonus in [0, 1, 5] {
+                    let mut state = start.clone();
+                    state.phase = Phase::TurnDraw;
+                    state.current_turn_index = 1;
+                    let spent = state.hand_mut(player).unwrap().split_off(held);
+                    state.discard.extend(spent);
+                    state
+                        .turn_draw_bonus_by_player
+                        .insert(player.clone(), bonus);
+
+                    for event in advance_state_automatic(&state).unwrap() {
+                        apply_event(&mut state, &event);
+                    }
+                    // 待棄的抽牌池不屬於手牌。
+                    assert_eq!(state.hand(player).unwrap().len(), held);
+                    if held < 5 {
+                        let discard = state.turn_draw_pool[0];
+                        let answer = ChoiceAnswer::Cards {
+                            cards: vec![discard],
+                        };
+                        for event in answer_choice(&state, player.clone(), answer).unwrap() {
+                            apply_event(&mut state, &event);
+                        }
+                    }
+                    assert!(state.turn_draw_pool.is_empty());
+                    assert_eq!(state.hand(player).unwrap().len(), (held + 2 + bonus).min(5));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn turn_draw_is_skipped_when_hand_is_already_at_limit() {
     let mut record = GameRecord::start(two_player_setup(), official_deck()).unwrap();
     record.advance_automatic().unwrap();

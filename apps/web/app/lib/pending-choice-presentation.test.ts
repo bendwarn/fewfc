@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PendingChoicePresentation } from '../types/fewfc'
-import { presentPendingChoice } from './pending-choice-presentation'
+import { pendingDrawStatus, presentPendingChoice } from './pending-choice-presentation'
 
 test('presents every Pending Choice by its semantic resolution instead of internal ID', () => {
   const cases: PendingChoicePresentation[] = [
@@ -40,4 +40,13 @@ test('presents every Pending Choice by its semantic resolution instead of intern
   expect(presentPendingChoice({ type: 'clearWind' })).toBe('晴風：選擇此牌則放回牌堆最上方')
   expect(presentPendingChoice({ type: 'clearWindTenThousandMiles' })).toBe('晴風萬里：選擇要保留的牌')
   expect(presentPendingChoice({ type: 'chaos' })).toBe('混沌：選擇手牌放回牌堆最上方')
+})
+
+test('旁觀者只看到技能選牌狀態，放回牌堆的提示留給選牌者', () => {
+  const choice = { visibility: 'hidden', player: 'bob' } as const
+  expect(pendingDrawStatus({ ...choice, reason: { type: 'revelation' } })).toBe('啟示選牌中')
+  expect(pendingDrawStatus({ ...choice, reason: { type: 'azureCloudStep' } })).toBe('青雲步選牌中')
+  expect(pendingDrawStatus({ ...choice, reason: { type: 'clearWindTenThousandMiles' } })).toBe('晴風萬里選牌中')
+  expect(pendingDrawStatus({ ...choice, reason: { type: 'chaos' } })).toBeUndefined()
+  expect(presentPendingChoice({ type: 'azureCloudStep' })).toBe('青雲步：選擇一張抽到的牌放回牌堆頂')
 })

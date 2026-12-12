@@ -123,6 +123,7 @@
       <div
         v-if="seat.position === 'top' && isSeatExpanded(seat.player, seat.position)"
         class="seat-hand-backs"
+        :style="{ '--hand-count': handCount(seat.player) }"
         role="img"
         :aria-label="`${playerLabel(seat.player)}的手牌 ${handCount(seat.player)} 張`"
       >
@@ -334,7 +335,7 @@
           <div><dt>錦囊</dt><dd>{{ pouchFor(playerDetailPlayer)?.card?.label ?? (pouchFor(playerDetailPlayer) ? '覆蓋牌' : '無') }}</dd></div>
           <div><dt>手牌</dt><dd>{{ handCount(playerDetailPlayer) }} 張</dd></div>
           <div v-if="coveredPassiveSummary(playerDetailPlayer)"><dt>蓋牌</dt><dd>{{ coveredPassiveSummary(playerDetailPlayer) }}</dd></div>
-          <div v-for="card in exposedDeckCards(playerDetailPlayer)" :key="`detail-exposed-${card.id}`"><dt>公開牌</dt><dd>{{ card.label }}</dd></div>
+          <div v-for="card in exposedDeckCards(playerDetailPlayer)" :key="`detail-exposed-${card.id}`"><dt>牌堆中的公開牌</dt><dd>{{ card.label }}</dd></div>
         </dl>
         <section v-if="playerDetailHandCards.length" class="player-detail-known-hand" :aria-label="playerDetailHandTitle">
           <h3 class="player-detail-section-title">{{ playerDetailHandTitle }}</h3>
@@ -368,7 +369,7 @@ import CardChoiceMatrix from './CardChoiceMatrix.vue'
 import DiscardPileControl from './DiscardPileControl.vue'
 import GameCard from './GameCard.vue'
 import { presentTotem } from '~/lib/totem-presentation'
-import { presentPendingChoice } from '~/lib/pending-choice-presentation'
+import { pendingDrawStatus, presentPendingChoice } from '~/lib/pending-choice-presentation'
 import type { CardInstanceId, Element, PlayerId, PublicCard, PublicCardRefs, PublicGameState, SpiritKind, TeamId } from '~/types/fewfc'
 import { CARD_BACK_IMAGE_PATH, cardElementGlyph } from '~/lib/card-face-presentation'
 import {
@@ -529,7 +530,7 @@ const pendingChoiceHeadline = computed(() => {
   if (!choice) return '需要完成對局選擇'
   return choice.visibility === 'visible'
     ? presentPendingChoice(choice.reason)
-    : '正在等待必要選擇'
+    : pendingDrawStatus(choice) ?? '正在等待必要選擇'
 })
 const pendingResponseLabel = computed(() => (
   props.mode === 'live'
@@ -585,9 +586,11 @@ watch(
     () => props.state.pendingChoice,
     () => props.state.pendingRandomness,
     () => activeDiscardCards.value.length,
+    () => activeVisibleHandCards.value.length,
   ],
   () => {
     if (discardDetail.value && activeDiscardCards.value.length === 0) closeDiscardDetail()
+    if (handDetailPlayer.value && activeVisibleHandCards.value.length === 0) closeHandDetail()
   },
 )
 
@@ -951,6 +954,24 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .seat-hand-backs { grid-column: 2; grid-row: 1 / 3; display: flex; align-items: center; width: max-content; max-width: 100%; height: 44px; min-width: 0; overflow: auto hidden; padding: 2px 6px; scrollbar-width: thin; scrollbar-color: var(--glass-stroke) transparent; }
 .seat-hand-backs img { flex: 0 0 26px; width: 26px; height: 39px; object-fit: cover; border: 1px solid var(--glass-stroke); border-radius: 3px; }
 .seat-hand-backs img + img { margin-left: -10px; }
+.battlefield:not(.four-player) .seat-hand-backs {
+  container-type: size;
+  width: 100%;
+  height: 100%;
+}
+.battlefield:not(.four-player) .seat-hand-backs img {
+  --back-width: min(10vw, 66cqh, 54cqw, 56px);
+  flex-basis: var(--back-width);
+  width: var(--back-width);
+  height: auto;
+  aspect-ratio: 2 / 3;
+  border-radius: 5px;
+}
+.battlefield:not(.four-player) .seat-hand-backs img + img {
+  /* 先留一張完整牌背的寬度，其餘牌背平分剩下的空間。 */
+  --step: calc((100cqw - var(--back-width)) / (var(--hand-count) - 1));
+  margin-left: min(5px, calc(var(--step) - var(--back-width)));
+}
 .empty-hand { color: var(--stage-text-soft); font-size: 11px; }
 .seat-top .compact-hand-count { @apply block self-center; grid-row: 2; grid-column: 1; color: var(--stage-text-soft); font-size: 12px; }
 .seat-top .compact-hand-button { justify-self: start; }
@@ -1078,6 +1099,17 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .battlefield:not(.four-player) .action-dock-slot { grid-column: 2; grid-row: 1 / 3; }
 }
 
+@media (min-width: 901px) and (max-width: 1199px) {
+  .battlefield.personal-deck:not(.four-player) .seat-top {
+    --player-identity-width: 68px;
+    padding-inline: 6px;
+    column-gap: 4px;
+  }
+  .battlefield.personal-deck:not(.four-player) .seat-top .avatar { display: none; }
+  .battlefield.personal-deck:not(.four-player) .seat-top .player-detail-toggle { padding-inline: 5px; }
+  .battlefield.personal-deck:not(.four-player) .seat-top .seat-discard-control :deep(.discard-pile-label) { max-width: 40px; font-size: 8px; }
+}
+
 @media (max-width: 900px) {
   .battlefield { padding: 12px 12px 14px; gap: 7px; }
   .center-stack { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(112px, .72fr) minmax(156px, 1fr); }
@@ -1125,7 +1157,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-top .compact-hand-count { font-size: 8px; }
   .seat-hand-backs { height: 30px; padding-inline: 5px; }
   .seat-hand-backs img { flex-basis: 18px; width: 18px; height: 27px; }
-  .seat-hand-backs img + img { margin-left: -10px; }
   .player-expanded-summary { gap: 0 5px; font-size: 8px; line-height: 12px; }
   .player-detail-toggle, .compact-hand-button { min-height: 22px; padding: 0 6px; font-size: 8px; }
   .seat-bottom { gap: 5px; }
