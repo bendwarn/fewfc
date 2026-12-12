@@ -819,9 +819,23 @@
                   :disabled="game.isLoading.value"
                   @update:enabled-rule-modules="updateWaitingRuleModules"
                 />
-                <p v-if="game.errorMessage.value" class="form-error" role="alert">
-                  {{ game.errorMessage.value }}
+                <p v-if="game.errorMessage.value || replayError" class="form-error" role="alert">
+                  {{ game.errorMessage.value || replayError }}
                 </p>
+            </template>
+
+            <template #tools>
+                <button
+                  v-if="ordinaryRoomMode && onlineMetadata?.access === 'private' && isRoomOwner && game.invitation.value"
+                  class="invite-link"
+                  type="button"
+                  @click="copyInviteLink"
+                >
+                  複製邀請連結
+                </button>
+                <button v-if="game.savableReplay.value" class="ghost-button" type="button" :disabled="replaySaving || replaySaved" @click="saveCurrentReplay">
+                  {{ replaySaved ? '已儲存' : replayError ? '重試儲存' : '儲存本局' }}
+                </button>
             </template>
 
             <template #side>
@@ -831,12 +845,13 @@
                     :key="player"
                     :class="{ joined: Boolean(memberForPlayer(player)) || previewComputerSeat(player) }"
                   >
-                    {{ playerLabel(player) }}
+                    <span class="seat-name">{{ playerLabel(player) }}</span>
                     <small>{{ previewComputerSeat(player) ? '開局時由電腦補位' : waitingMemberStatus(memberForPlayer(player)) }}</small>
                     <button
                       v-if="ordinaryRoomMode && isRoomOwner && memberForPlayer(player) && !memberForPlayer(player)?.owner"
                       type="button"
                       :disabled="game.isLoading.value"
+                      :aria-label="`移除 ${playerLabel(player)}`"
                       @click="removeWaitingPlayer(memberForPlayer(player)!.userId)"
                     >
                       移除
@@ -849,19 +864,30 @@
                   :vacancies="vacantSeatCount"
                   :disabled="game.isLoading.value"
                 />
-                <div v-if="ordinaryRoomMode && onlineMetadata?.observers.length" class="waiting-observers" aria-label="觀戰者">
-                  <h3>觀戰者（依候補順序）</h3>
-                  <span v-for="observer in onlineMetadata.observers" :key="observer.userId">
-                    {{ observer.displayName }}
-                    <small>{{ observer.connected ? '已連線' : '離線' }}</small>
-                    <button
-                      v-if="isRoomOwner"
-                      type="button"
-                      :disabled="game.isLoading.value"
-                      @click="removeWaitingPlayer(observer.userId)"
-                    >移除</button>
-                  </span>
-                </div>
+                <WaitingRoomSection
+                  v-if="ordinaryRoomMode && onlineMetadata?.observers.length"
+                  label="觀戰者"
+                  :summary="`${onlineMetadata.observers.length} 位候補`"
+                >
+                  <div class="waiting-observers">
+                    <RoomPages :items="onlineMetadata.observers" label="觀戰者分頁" :mobile-size="5">
+                      <template #heading><h3 tabindex="-1">觀戰者（依候補順序）</h3></template>
+                      <template #default="{ items }">
+                        <span v-for="observer in items" :key="observer.userId">
+                          <span>{{ observer.displayName }}</span>
+                          <small>{{ observer.connected ? '已連線' : '離線' }}</small>
+                          <button
+                            v-if="isRoomOwner"
+                            type="button"
+                            :aria-label="`移除 ${observer.displayName}`"
+                            :disabled="game.isLoading.value"
+                            @click="removeWaitingPlayer(observer.userId)"
+                          >移除</button>
+                        </span>
+                      </template>
+                    </RoomPages>
+                  </div>
+                </WaitingRoomSection>
                 <div v-if="ordinaryRoomMode" class="result-actions">
                   <button
                     v-if="isRoomOwner"
@@ -907,14 +933,6 @@
                     @click="leaveWaitingRoom"
                   >離開觀戰</button>
                 </div>
-                <button
-                  v-if="ordinaryRoomMode && onlineMetadata?.access === 'private' && isRoomOwner && game.invitation.value"
-                  class="invite-link"
-                  type="button"
-                  @click="copyInviteLink"
-                >
-                  複製邀請連結
-                </button>
                 <CompetitionReadyControls
                   :submit-ready="game.setCompetitionReady"
                   v-if="competitionRoomMode.kind === 'competition' && roomWaiting && currentMember"
@@ -942,12 +960,8 @@
         <aside class="game-sidebar">
           <section ref="desktopEventFeed" class="event-panel battle-glass">
             <div class="panel-title">
-              <h2>戰局紀錄 <button v-if="roomWaiting && game.savableReplay.value" class="ghost-button" type="button" :disabled="replaySaving" @click="saveCurrentReplay">{{ replaySaved ? '已儲存' : '儲存本局' }}</button></h2>
+              <h2>戰局紀錄</h2>
             </div>
-            <p v-if="replayError" class="form-error" role="alert">
-              {{ replayError }}
-              <button class="ghost-button" type="button" :disabled="replaySaving" @click="saveCurrentReplay">重試</button>
-            </p>
             <BattleRecordTimeline :groups="battleRecordGroups" :current-turn-number="currentBattleTurnNumber" />
           </section>
         </aside>
@@ -995,6 +1009,9 @@ import type {
   ViewerId,
 } from '~/types/fewfc'
 import { gameRoomPlayerLabels, type GameRoomMember, type GameRoomResponse } from '#shared/game-room'
+import ComputerSeatFill from '~/components/ComputerSeatFill.vue'
+import RoomPages from '~/components/RoomPages.vue'
+import WaitingRoomSection from '~/components/WaitingRoomSection.vue'
 import RoomOperationClock from '~/components/RoomOperationClock.vue'
 import RoomChoiceDialog from '~/components/RoomChoiceDialog.vue'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
@@ -2051,6 +2068,7 @@ async function saveCurrentReplay() {
   const sourceGameId = game.savableReplay.value?.sourceGameId
   if (!sourceGameId || replaySaved.value) return
   replaySaving.value = true
+  replayError.value = ''
   try {
     await notifications.request('saveReplay', { sourceGameId })
     replaySaved.value = true
@@ -2436,6 +2454,7 @@ function formationChoiceLabel(formationId: string): string {
 
 @media (max-width: 600px) {
   .battlefield-back { top: 10px; left: 10px; }
+  :scope[data-in-game="false"] .battlefield-back { width: 44px; height: 44px; border-radius: 50%; color: #f1ecdc; }
 }
 }
 

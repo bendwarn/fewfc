@@ -10,7 +10,7 @@
         </div>
         <section class="lobby-entry battle-glass" aria-label="建立或加入房間">
           <button ref="createRoomTrigger" class="lobby-create-button" type="button" :disabled="busy" @click="$emit('create')">
-            <span aria-hidden="true">＋</span> 建立房間 <span aria-hidden="true">↗</span>
+            <span aria-hidden="true">＋</span> 建立房間 <span aria-hidden="true">→</span>
           </button>
           <div class="lobby-entry-divider"><span>已有房間代碼</span></div>
           <form class="room-code-form" @submit.prevent="$emit('join')">

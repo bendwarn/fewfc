@@ -44,10 +44,25 @@
   .app-shell:has(> .lobby-page) .header-actions { gap: 10px; }
   .app-shell:has(> .lobby-page) .profile-button { padding: 3px; }
   .app-shell:has(> .lobby-page) .profile-button > span:last-child { display: none; }
-  .lobby-content { padding: 28px 16px 30px; }
-  .lobby-heading { grid-template-columns: minmax(0, 1fr); gap: 24px; margin-bottom: 24px; }
-  .lobby-intro h1 { margin: 6px 0 10px; }
-  .lobby-intro p { font-size: 14px; }
-  .lobby-entry { gap: 12px; padding: 18px; border-radius: 20px; }
-  .lobby-footnote { font-size: 11px; }
+  .app-shell:has(> .lobby-page) { min-height: 100dvh; }
+  .lobby-content { padding: 14px 14px max(12px, env(safe-area-inset-bottom)); }
+  .lobby-heading, .lobby-room-columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .lobby-heading { margin-bottom: 14px; }
+  .lobby-intro { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; }
+  .lobby-intro h1 { margin: 0; font-size: 26px; }
+  .lobby-intro p, .lobby-entry-divider { display: none; }
+  .lobby-entry { gap: 10px; padding: 12px; border-radius: 20px; }
+  .lobby-create-button { min-height: 48px; padding: 6px 14px; border-radius: 12px; }
+  .room-code-form { min-height: 46px; }
+  .room-code-form .code-input { font-size: 16px; }
+  .lobby-footnote { margin: 12px 0 0; font-size: 11px; line-height: 1.5; }
+}
+@media (max-width: 600px) and (max-height: 760px) {
+  .lobby-content { padding: 8px 12px; }
+  .lobby-heading, .lobby-room-columns { gap: 8px; }
+  .lobby-heading { margin-bottom: 10px; }
+  .lobby-entry { grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 8px; }
+  .lobby-create-button { padding: 5px 10px; gap: 6px; font-size: 14px; }
+  .lobby-create-button > span:last-child, .room-code-form button span { display: none; }
+  .room-code-form .code-input, .room-code-form button { padding-inline: 10px; }
 }

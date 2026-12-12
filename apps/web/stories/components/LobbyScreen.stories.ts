@@ -95,3 +95,10 @@ export const CreateRoom: Story = {
     await waitFor(() => expect(trigger).toHaveFocus())
   },
 }
+
+const longRooms = meta.args.publicRooms.map(room => ({
+  ...room,
+  name: '週末四人切磋賽，歡迎好友一起組隊測試新規則',
+  ruleSummary: '規則 5.16 · 停用：棄牌回收、個人牌組、五方傳說、星辰圖記、英雄學派、精靈、江湖、匯流世代、黑暗微光、迴響、天劫、錦囊',
+}))
+export const LongRoomList: Story = { args: { publicRooms: longRooms, myRooms: longRooms } }

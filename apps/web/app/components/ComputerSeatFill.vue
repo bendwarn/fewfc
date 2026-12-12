@@ -31,4 +31,8 @@ const fill = defineModel<boolean>({ required: true })
 }
 .computer-seat-fill span { display: grid; gap: 2px; font-size: 13px; }
 .computer-seat-fill small { color: var(--app-text-muted); font-size: 11px; }
+@media (max-width: 600px) {
+  .computer-seat-fill span { display: flex; flex: 1; align-items: center; justify-content: space-between; font-size: 14px; }
+  .computer-seat-fill small { font-size: 12px; }
+}
 </style>

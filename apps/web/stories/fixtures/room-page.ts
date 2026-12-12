@@ -3,6 +3,7 @@ import type { PlayableAction, PublicCard, SecretStrategyOption } from '~/types/f
 import { createExampleGameState, createFourPlayerGameState, exampleCards } from './components'
 
 export type RoomPageScenario = 'actions' | 'discard' | 'initial-pouch' | 'chain' | 'card-choice' | 'pouch-ability'
+  | 'full-waiting' | 'guest-waiting' | 'observer-waiting'
   | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer'
 
 const formation: PlayableAction = {
@@ -15,7 +16,8 @@ const formation: PlayableAction = {
 
 export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
   const hasNamedComputers = scenario === 'named-computer'
-  const state = hasNamedComputers ? createFourPlayerGameState() : createExampleGameState()
+  const fullRoom = scenario === 'full-waiting' || scenario === 'guest-waiting' || scenario === 'observer-waiting'
+  const state = hasNamedComputers || fullRoom ? createFourPlayerGameState() : createExampleGameState()
   state.status = 'InProgress'
   state.currentPlayer = 'alice'
   state.phase = 'Action'
@@ -25,7 +27,7 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     state.discard = exampleCards.slice(0, 2)
     state.lastCompletedTurnDiscards = [{ player: 'bob', card: exampleCards[0]!, turnNumber: 1 }]
   }
-  if (!hasNamedComputers) {
+  if (!hasNamedComputers && !fullRoom) {
     state.hands = [{ player: 'alice', cards: { kind: 'known', cards: exampleCards } }, { player: 'bob', cards: { kind: 'hidden', count: 3 } }]
   }
   const deckCards: PublicCard[] = [
@@ -80,9 +82,27 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     response.metadata.computerPlayers = ['bob', 'carol', 'dave']
     response.metadata.computerPlayerNames = { bob: '葉知弦', carol: '聞溪', dave: '梁星渡' }
   }
-  if (scenario === 'timed-waiting' || scenario === 'timed-preparation' || scenario === 'timed-playing') {
+  if (fullRoom) {
+    response.metadata.capacity = 4
+    response.metadata.name = '週末四人切磋賽，歡迎好友一起組隊測試新規則'
+    response.metadata.access = 'private'
+    response.metadata.players = state.turnOrder
+    response.metadata.members = state.turnOrder.map((player, i) => ({
+      player, displayName: ['小明', '來自遠方冰雪之城的神秘高手小華', '小青', '逐風而行穿越山海的沙漠旅人阿青'][i]!,
+      userId: i === 0 ? 'player-story' : player, owner: i === 0, ready: true, connected: true,
+    }))
+    response.metadata.observers = Array.from({ length: 7 }, (_, i) => ({
+      userId: `watcher-${i}`, displayName: `候補玩家 ${i + 1}`, connected: i !== 2,
+    }))
+    if (scenario === 'full-waiting') {
+      response.invitation = { roomCode: 'FD523K', inviteToken: 'story' }
+      response.savableReplay = { replayId: 'last-round', sourceGameId: 'last-game', finishedAt: response.metadata.createdAt }
+    }
+    if (scenario === 'guest-waiting') response.lockedDeckName = '五行均衡預組'
+  }
+  if (fullRoom || scenario === 'timed-waiting' || scenario === 'timed-preparation' || scenario === 'timed-playing') {
     response.metadata.operationTimeLimitSeconds = 60
-    if (scenario === 'timed-waiting') {
+    if (fullRoom || scenario === 'timed-waiting') {
       response.metadata.status = 'Waiting'
       delete response.metadata.gameInstanceId
       state.status = 'Preparing'

@@ -95,8 +95,8 @@ const inertSiblings = new Map<HTMLElement, { inert: boolean, ariaHidden: string 
 function focusableElements() {
   if (minimized.value) return sizeToggle.value ? [sizeToggle.value] : []
   return Array.from(panel.value?.querySelectorAll<HTMLElement>(
-    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-  ) ?? [])
+    'summary, button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  ) ?? []).filter(element => element.localName === 'summary' || !element.closest('details:not([open])'))
 }
 
 function focusInitialControl() {
@@ -172,7 +172,7 @@ function handleKeydown(event: KeyboardEvent) {
   if (!focusable.length) return
   const first = focusable[0]!
   const last = focusable.at(-1)!
-  if (event.shiftKey && document.activeElement === first) {
+  if (event.shiftKey && (document.activeElement === first || document.activeElement?.matches('[tabindex="-1"]'))) {
     event.preventDefault()
     last.focus()
   } else if (!event.shiftKey && document.activeElement === last) {

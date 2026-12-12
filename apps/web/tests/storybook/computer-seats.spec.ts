@@ -40,7 +40,8 @@ for (const { name, width, height, story } of [
     const box = (await panel.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(width)
-    await start.scrollIntoViewIfNeeded()
+    if (width <= 600) await expect(panel).toBeInViewport({ ratio: 1 })
+    await expect(start).toBeInViewport({ ratio: 1 })
     const screenshot = testInfo.outputPath('computer-seats.png')
     await page.screenshot({ path: screenshot })
     await testInfo.attach('等待室補位', { path: screenshot, contentType: 'image/png' })

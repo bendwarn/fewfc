@@ -1,37 +1,43 @@
 <template>
-  <fieldset class="waiting-rules">
-    <legend>{{ isOwner ? '規則模組' : '啟用規則' }}</legend>
-    <p>規則版本 {{ ruleVersion }}</p>
-    <details v-if="isOwner">
-      <summary>選擇規則版本</summary>
-      <label v-for="version in (['5.17', '5.16'] as const)" :key="version">
-        <input type="radio" name="waiting-rule-version" :value="version" :checked="ruleVersion === version" :disabled="disabled" @change="$emit('update:ruleVersion', version)">
-        {{ version }}
-      </label>
-    </details>
-    <section
-      v-for="group in groups"
-      :key="group.id"
-      class="waiting-rule-group"
-      :aria-labelledby="`waiting-rule-group-${group.id}`"
-    >
-      <h3 :id="`waiting-rule-group-${group.id}`">{{ group.label }}</h3>
-      <label v-for="rule in group.rules" :key="rule.id" class="rule-toggle">
-        <input
-          type="checkbox"
-          :aria-label="rule.label"
-          :checked="enabledRuleModules.includes(rule.id)"
-          :disabled="disabled || !isOwner"
-          @change="toggle(rule.id)"
-        >
-        {{ rule.label }}
-      </label>
-    </section>
-  </fieldset>
+  <WaitingRoomSection
+    :label="isOwner ? '調整規則' : '查看規則'"
+    :summary="`版本 ${ruleVersion} · 已啟用 ${enabledRuleModules.length} 項`"
+  >
+    <fieldset class="waiting-rules">
+      <legend>{{ isOwner ? '規則模組' : '啟用規則' }}</legend>
+      <p>規則版本 {{ ruleVersion }}</p>
+      <details v-if="isOwner">
+        <summary>選擇規則版本</summary>
+        <label v-for="version in (['5.17', '5.16'] as const)" :key="version">
+          <input type="radio" name="waiting-rule-version" :value="version" :checked="ruleVersion === version" :disabled="disabled" @change="$emit('update:ruleVersion', version)">
+          {{ version }}
+        </label>
+      </details>
+      <section
+        v-for="group in groups"
+        :key="group.id"
+        class="waiting-rule-group"
+        :aria-labelledby="`waiting-rule-group-${group.id}`"
+      >
+        <h3 :id="`waiting-rule-group-${group.id}`">{{ group.label }}</h3>
+        <label v-for="rule in group.rules" :key="rule.id" class="rule-toggle">
+          <input
+            type="checkbox"
+            :aria-label="rule.label"
+            :checked="enabledRuleModules.includes(rule.id)"
+            :disabled="disabled || !isOwner"
+            @change="toggle(rule.id)"
+          >
+          {{ rule.label }}
+        </label>
+      </section>
+    </fieldset>
+  </WaitingRoomSection>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import WaitingRoomSection from './WaitingRoomSection.vue'
 import { modulesForVersion } from '#shared/utils/rule-versions'
 import type { RuleModuleSpec } from '~/types/fewfc'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
@@ -88,4 +94,16 @@ function toggle(moduleId: string) {
 .rule-toggle:has(input:disabled) { cursor: default; }
 .waiting-rules input { accent-color: var(--app-accent); }
 .waiting-rules :is(input, summary):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
+@media (max-width: 600px) {
+  .waiting-rules { gap: 10px; margin: 0; }
+  .waiting-rules legend { padding-bottom: 0; }
+  .waiting-rules > p { font-size: 14px; }
+  .waiting-rules details { font-size: 14px; }
+  .waiting-rules summary { padding-block: 11px; }
+  .waiting-rules details label { min-height: 44px; padding: 0 22px 0 0; }
+  .waiting-rule-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .waiting-rule-group h3 { grid-column: 1 / -1; font-size: 13px; }
+  .rule-toggle { justify-content: center; min-height: 44px; padding: 4px 2px; gap: 5px; font-size: 13px; }
+  .rule-toggle:has(:checked) { background: var(--app-accent-soft); border-color: var(--app-accent); }
+}
 </style>

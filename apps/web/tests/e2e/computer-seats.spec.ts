@@ -186,3 +186,50 @@ test('2v2 以兩個電腦補實際缺額，真人準備與隊伍仍依房間流�
     await Promise.allSettled([close(), guest.close()])
   }
 })
+
+test('手機房主可開私人團隊房、調整規則，玩家用房碼加入並準備後由電腦補位', async ({ browser }) => {
+  const phone = { viewport: { width: 390, height: 664 }, hasTouch: true }
+  const owner = await browser.newContext(phone)
+  const visitor = await browser.newContext(phone)
+  try {
+    await Promise.all([signInAnonymously(owner, '房主'), signInAnonymously(visitor, '訪客')])
+    const host = await owner.newPage()
+    const guest = await visitor.newPage()
+    await Promise.all([gotoAppRoute(host, '/rooms'), gotoAppRoute(guest, '/rooms')])
+
+    await host.getByRole('button', { name: '建立房間', exact: true }).tap()
+    const create = host.getByRole('dialog', { name: '建立房間' })
+    await create.getByLabel('房間名稱').fill('好友隊戰')
+    await create.getByRole('button', { name: /團隊對戰/ }).tap()
+    await create.getByRole('button', { name: '私人房間' }).tap()
+    await create.getByRole('button', { name: '限時模式' }).tap()
+    await create.getByRole('button', { name: '建立房間 →' }).tap()
+    await expect(host.getByRole('heading', { name: '好友隊戰' })).toBeVisible()
+    const code = (await host.getByText(/^房號 /).innerText()).split(' ')[1]!
+    await host.getByRole('button', { name: /調整規則/ }).tap()
+    const star = host.getByRole('checkbox', { name: '星辰圖記' })
+    await expect(star).toBeChecked()
+    await star.tap()
+    await expect(star).toBeEnabled()
+    await expect(star).not.toBeChecked()
+    await host.getByRole('button', { name: '完成', exact: true }).tap()
+
+    await guest.getByLabel('房間代碼').fill(code)
+    await guest.getByRole('button', { name: '加入', exact: true }).tap()
+    await guest.getByRole('button', { name: /查看規則/ }).tap()
+    const guestStar = guest.getByRole('checkbox', { name: '星辰圖記' })
+    await expect(guestStar).toBeDisabled()
+    await expect(guestStar).not.toBeChecked()
+    await guest.getByRole('button', { name: '完成', exact: true }).tap()
+    await guest.getByRole('button', { name: '準備 →' }).tap()
+    await host.getByRole('checkbox', { name: /由電腦補位/ }).tap()
+    await host.getByRole('button', { name: '開始遊戲 →' }).tap()
+    await expect(guest.locator('.waiting-overlay')).toBeHidden()
+    const room = await state(owner, host.url().split('/').at(-1)!)
+    expect(room.metadata.computerPlayers).toHaveLength(2)
+    expect(room.metadata.operationTimeLimitSeconds).toBe(60)
+    expect(room.metadata.enabledRuleModules).not.toContain('star')
+  } finally {
+    await Promise.all([owner.close(), visitor.close()])
+  }
+})

@@ -39,7 +39,6 @@ for (const width of [1366, 390]) {
       await page.setViewportSize({ width, height: 844 })
       await page.goto(`/iframe.html?id=${encodeURIComponent('房間-等待室版面')}--four-players${theme}&viewMode=story`)
       await expect(page.getByRole('heading', { name: '好友切磋' })).toBeVisible()
-      await page.getByRole('button', { name: '開始遊戲 →' }).scrollIntoViewIfNeeded()
       await expect(page.getByRole('button', { name: '開始遊戲 →' })).toBeInViewport()
       await expect(page.getByText('第四席', { exact: false })).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import PlayerShell from '~/components/PlayerShell.vue'
 import RoomPage from '~/pages/rooms/[gameId].vue'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { configurePage } from '../../.storybook/mocks/page-runtime'
@@ -14,13 +15,16 @@ type Story = StoryObj<typeof meta>
 function room(scenario: RoomPageScenario): Story {
   return {
     render: () => ({
-      components: { RoomPage },
+      components: { RoomPage, PlayerShell },
       setup() {
-        configurePage({ path: '/rooms/story-room', params: { gameId: 'story-room' }, fetch: url => { throw new Error(`房間故事不應送出 HTTP：${url}`) } })
+        const userId = scenario === 'guest-waiting' ? 'bob' : scenario === 'observer-waiting' ? 'watcher-0' : 'player-story'
+        configurePage({ userId, path: '/rooms/story-room', params: { gameId: 'story-room' }, fetch: url => { throw new Error(`房間故事不應送出 HTTP：${url}`) } })
         const { response, offeredActions } = createRoomPageFixture(scenario)
         configureRoom(response, offeredActions)
       },
-      template: '<div style="display:flex;height:100dvh"><RoomPage /></div>',
+      template: scenario.endsWith('-waiting')
+        ? '<PlayerShell display-name="小明" connection-state="connected" :notifications="[]"><RoomPage /></PlayerShell>'
+        : '<div style="display:flex;height:100dvh"><RoomPage /></div>',
     }),
   }
 }
@@ -32,6 +36,9 @@ export const Chain = room('chain')
 export const CardChoice = room('card-choice')
 export const WaitingChoice = room('waiting-choice')
 export const PouchAbility = room('pouch-ability')
+export const FullWaiting = room('full-waiting')
+export const GuestWaiting = room('guest-waiting')
+export const ObserverWaiting = room('observer-waiting')
 export const TimedWaiting = room('timed-waiting')
 export const TimedPreparation = room('timed-preparation')
 export const TimedPlaying = room('timed-playing')
