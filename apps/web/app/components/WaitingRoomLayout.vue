@@ -22,7 +22,7 @@ const mobile = useMediaQuery('(max-width: 600px)')
 <style scoped>
 @reference "../assets/css/main.css";
 
-.waiting-overlay { @apply absolute inset-0 flex items-start justify-center overflow-y-auto py-6; z-index: 13; background: linear-gradient(rgba(9,20,15,.28),rgba(9,20,15,.5)), url('/backgrounds/private-room.webp') center / cover; }
+.waiting-overlay { @apply absolute inset-0 flex items-start justify-center overflow-y-auto py-6; z-index: 13; background: linear-gradient(rgba(9,20,15,.28),rgba(9,20,15,.5)), #09140f url('/backgrounds/private-room.webp') center / cover; }
 .waiting-panel { width: min(860px, calc(100% - 64px)); @apply my-auto grid grid-cols-[minmax(0,1.45fr)_minmax(240px,.75fr)] gap-6 border p-7 text-left; border-color: var(--ui-glass-stroke); border-radius: 28px; background: var(--ui-glass-fill); box-shadow: var(--ui-glass-shadow); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
 .waiting-main { @apply min-w-0; }
 .waiting-side { @apply grid min-w-0 content-start gap-4 border-l border-[var(--app-border)] pl-6; }

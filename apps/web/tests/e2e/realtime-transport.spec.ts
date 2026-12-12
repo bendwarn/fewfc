@@ -1,4 +1,4 @@
-import { test, expect, setupFastTwoPlayerGame, seedDevelopmentScenario, signInAnonymously, gotoAppRoute, createPublicRoom } from './fixtures'
+import { test, expect, setupFastTwoPlayerGame, seedDevelopmentScenario, signInAnonymously, gotoAppRoute, createPublicRoom, connectedWaitingMembers } from './fixtures'
 import { roomStateFrames, waitForGameCommand } from './realtime-helpers'
 
 test('lobby creation, room entry and configuration work with business HTTP blocked', async ({ browser }) => {
@@ -14,7 +14,8 @@ test('lobby creation, room entry and configuration work with business HTTP block
     await gotoAppRoute(page, '/rooms')
     await createPublicRoom(page, 'WS 客棧')
     await expect(page.locator('.waiting-overlay')).toBeVisible()
-    await expect(page.locator('.connection-dot.connected')).toHaveCount(1)
+    await expect(connectedWaitingMembers(page)).toHaveCount(1)
+    await expect(page.getByRole('region', { name: '五行戰鬥牌對戰桌' })).toHaveCount(0)
     expect(forbidden).toEqual([])
   } finally { await context.close() }
 })

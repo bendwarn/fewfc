@@ -31,6 +31,18 @@ async function openWaitingRoom(page: Page, role: string) {
 
 test.use({ hasTouch: true })
 
+for (const viewport of [iphone16Pro.viewport, { width: 1366, height: 768 }]) {
+  test(`房間背景尚未載入時不顯示戰場（${viewport.width}px）`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.route('**/backgrounds/private-room.webp', route => route.abort())
+    await page.goto(story('頁面-正式房間--full-waiting'))
+    await expect(page.getByRole('button', { name: '開始遊戲 →' })).toBeVisible()
+    await expect(page.getByRole('region', { name: '五行戰鬥牌對戰桌' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '戰局紀錄', includeHidden: true })).toHaveCount(0)
+    await expect(page.locator('.battle-layout')).toHaveCSS('background-image', 'none')
+  })
+}
+
 for (const model of ['iPhone 11 Pro', 'iPhone 13 Pro', 'iPhone 15 Pro', 'iPhone 16 Pro', 'iPhone 17 Pro']) {
   const { viewport, screen } = devices[model]!
   test.describe(`${model} ${allowsVerticalScroll(viewport) ? '可垂直捲動' : '無須捲動'}`, () => {

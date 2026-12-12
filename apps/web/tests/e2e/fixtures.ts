@@ -249,6 +249,10 @@ async function waitForFastGameRoute(
   ])
 }
 
+export function connectedWaitingMembers(page: Page) {
+  return page.locator('.waiting-members small').filter({ hasText: /^(房主|已準備|未準備)$/ })
+}
+
 async function gotoFastGameRoute(page: Page, gameId: string) {
   observeRoomSocket(page)
   await waitForFastGameRoute(page, gameId, () => (
@@ -265,7 +269,7 @@ export async function reloadFastGameRoute(page: Page, gameId: string) {
   await waitForFastGameRoute(page, gameId, () => (
     page.reload({ waitUntil: 'domcontentloaded' })
   ))
-  await expect(page.locator('.connection-dot.connected')).toHaveCount(2)
+  await expect(connectedWaitingMembers(page).or(page.locator('.connection-dot.connected'))).toHaveCount(2)
 }
 
 async function waitForActiveMatch(page: Page) {
@@ -396,7 +400,7 @@ export async function setupFastTwoPlayerGame(
     // 兩個 Socket 都被接受後，訪客視圖會收到已加入的房間狀態。在此等待可證明
     // 訪客已準備好呼叫 /ready，同時避免本機 Durable Object 傳遞中的過期主機
     // 廣播競爭。
-    await expect(guest.locator('.connection-dot.connected')).toHaveCount(2)
+    await expect(connectedWaitingMembers(guest)).toHaveCount(2)
 
     const readyGuest = async () => {
       const room = await apiJson<{ lockedDeckName?: string }>(

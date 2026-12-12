@@ -53,7 +53,11 @@
         </span>
       </div>
     </template>
-    <div class="battle-layout battle-scene" :style="battleLayoutStyle">
+    <div
+      class="battle-layout"
+      :class="{ 'battle-scene': !roomWaiting }"
+      :style="roomWaiting ? undefined : battleLayoutStyle"
+    >
         <div class="battlefield-nav" aria-label="戰局導覽">
           <NuxtLink
             v-if="competitionReturnPath"
@@ -78,6 +82,7 @@
             @click="leaveWaitingRoom"
           >離開觀戰</button>
         </div>
+      <template v-if="!roomWaiting">
         <BattlefieldBoard
           ref="battlefield"
           :state="state"
@@ -89,7 +94,7 @@
           :cards-disabled="!roomConnected"
           :connected-players="connectedPlayers"
           :reconnecting-player="game.connectionState.value === 'reconnecting' ? ownPlayer : null"
-          :show-turn-controls="!roomWaiting && !gameFinished && viewer === state.currentPlayer"
+          :show-turn-controls="!gameFinished && viewer === state.currentPlayer"
           @select-card="game.toggleCardSelection"
           @respond-to-choice="openPendingChoiceFromDetails"
           @detail-state-change="detailsOpen = $event"
@@ -117,7 +122,7 @@
           </template>
           <template #turn-controls>
               <div
-                v-if="!roomWaiting && !gameFinished && viewer === state.currentPlayer"
+                v-if="!gameFinished && viewer === state.currentPlayer"
                 class="turn-controls battle-turn-controls"
               >
                 <p v-if="game.isLoading.value" class="action-processing">處理中</p>
@@ -784,7 +789,7 @@
         </BattlefieldBoard>
 
         <button
-          v-if="!roomWaiting && latestVisibleEvent"
+          v-if="latestVisibleEvent"
           ref="eventSheetTrigger"
           class="mobile-event-summary"
           type="button"
@@ -797,7 +802,16 @@
           <span>{{ latestVisibleEvent.title }} · {{ latestVisibleEvent.summary }}</span>
         </button>
 
-          <WaitingRoomLayout v-if="roomWaiting">
+        <aside class="game-sidebar">
+          <section ref="desktopEventFeed" class="event-panel battle-glass">
+            <div class="panel-title">
+              <h2>戰局紀錄</h2>
+            </div>
+            <BattleRecordTimeline :groups="battleRecordGroups" :current-turn-number="currentBattleTurnNumber" />
+          </section>
+        </aside>
+      </template>
+      <WaitingRoomLayout v-else>
             <template #main>
                 <h2>{{ activeRoomName }}</h2>
                 <p>{{ waitingRoomSummary }}</p>
@@ -956,17 +970,8 @@
                   {{ session.userId.value ? '目前登入帳號不屬於此場競賽的固定參賽席位。' : '請登入固定參賽者帳號後重新查詢房間。' }}
                 </p>
             </template>
-          </WaitingRoomLayout>
-
-        <aside class="game-sidebar">
-          <section ref="desktopEventFeed" class="event-panel battle-glass">
-            <div class="panel-title">
-              <h2>戰局紀錄</h2>
-            </div>
-            <BattleRecordTimeline :groups="battleRecordGroups" :current-turn-number="currentBattleTurnNumber" />
-          </section>
-        </aside>
-      </div>
+      </WaitingRoomLayout>
+    </div>
 
       <Teleport to="body">
         <div v-if="eventSheetOpen" class="event-sheet-portal">
@@ -2160,6 +2165,10 @@ watch(
 watch(
   () => onlineMetadata.value?.status,
   (status, previous) => {
+    if (status === 'Waiting') {
+      closeEventSheet()
+      detailsOpen.value = false
+    }
     if (status !== 'Active' || previous === 'Active') return
     clearTimeout(setupRevealTimer)
     showSetupReveal.value = true
