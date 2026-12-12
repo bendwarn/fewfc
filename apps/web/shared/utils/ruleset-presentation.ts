@@ -10,8 +10,9 @@ export function presentRoomRuleDifferences(
   enabledRuleModules: readonly string[],
 ): string {
   const enabled = new Set(enabledRuleModules)
-  const disabled = catalog
-    .filter(module => !enabled.has(module.id))
-    .map(module => ruleModuleLabel(module.id))
-  return disabled.length ? `停用：${disabled.join('、')}` : ''
+  const disabled = new Set<string>()
+  for (const { id } of catalog) {
+    if (!enabled.has(id)) disabled.add(ruleModuleLabel(id))
+  }
+  return disabled.size ? `停用：${[...disabled].join('、')}` : ''
 }

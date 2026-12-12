@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - run: python3 scripts/check-context.py
       - run: cargo test --locked
 
   web:
@@ -63,7 +64,10 @@ jobs:
       - run: bun run test:storybook
       - run: bun run test:storybook:layout
       - run: bun run test:e2e
+      - run: bun run test:worktree
       - run: bun run test:unit
+        env:
+          FEWC_COMPETITION_TEST_WASM: ${{ github.workspace }}/apps/web/worker/wasm/fewfc.wasm
       - run: bun run typecheck
 
   verify-staging:

@@ -85,6 +85,6 @@ export function createRuleModulePolicy(modules: readonly RuleModuleSpec[]): Rule
 export function presentationForRuleModule(id: string): {
   label: string
 } {
+  if (!Object.hasOwn(RULE_MODULE_PRESENTATION, id)) return { label: '其他規則' }
   return RULE_MODULE_PRESENTATION[id as keyof typeof RULE_MODULE_PRESENTATION]
-    ?? { label: '其他規則' }
 }

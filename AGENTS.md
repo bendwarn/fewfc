@@ -1,44 +1,6 @@
-# Agent Instructions
+# fewfc
 
-## Repository Validation
-
-- This repository is a Rust crate. Prefer `cargo test` for the main validation path unless the task specifically touches package tooling.
-- For Web UI work, read the Storybook visual acceptance and test-layer rules in
-  [Web App Agent Instructions](apps/web/AGENTS.md#ui-browser-and-e2e-validation).
-
-## Online Game Commands
-
-- Before changing pending command drafts, pending-choice payloads, or canonical
-  events, read the command and replay constraints in `docs/rule.md` and
-  `docs/rules-engine-decisions.md`.
-- Rust Web DTO fields consumed by TypeScript must serialize with the exact
-  camelCase contract. Add a serialization contract test for new multiword
-  action fields; Rust field names otherwise default to snake_case and can turn
-  a valid UI action into a server error.
-
-## Operational terminology
-
-- **GitHub Workflow (GHW)**: a remote automation defined in
-  `.github/workflows/*.yml` and run by the GitHub Actions platform.
-- **Toolbar Action (TA)**: a user-started command defined in
-  `.codex/environments/environment.toml` and run in Codex's local integrated
-  terminal.
-- Do not use `GA`: it can mean the GitHub Actions platform or an individual
-  `uses:` action. Outside concise comparison tables, spell out `GitHub
-  Workflow` and `Toolbar Action`.
-
-## 雜項
-- ./scratch 可以放不用加到repo的檔案，避免需要在repo建立檔案
-- 程式註解使用中文
-
-### Issue tracker
-
-Issues are tracked as local markdown files under `docs/local-issues/`. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Use the triage labels in `docs/agents/triage-labels.md` unless a local issue explicitly says otherwise.
-
-### Domain docs
-
-This is a single-context rules-engine repo; read `CONTEXT.md` and relevant decision docs before domain-sensitive work. See `docs/agents/domain.md`.
+- 改規則先辨 5.16／5.17。修錯只影響後續命令，重播用原事件。Web enum 欄位用 `rename_all_fields`，`rename_all` 只改 variant。跑 `cargo test --locked`。
+- 玩家文案用繁中與官方原名，未知 ID 給中文備援。註解用中文。畫面驗收看 Storybook（`story-only-visuals`）。點擊前啟動 `waitForGameCommand`，收到結果再重載。`roomState` 廣播不代表命令已提交。
+- 查本機房間用 `bun scripts/inspect-room-record.ts --help`。事件順序不代表分次結算，別揭露旁人的暗牌。
+- [環境、部署與規則來源](README.md) · [本機議題與競賽驗收](docs/local-issues/README.md)

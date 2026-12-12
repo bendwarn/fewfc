@@ -6,6 +6,11 @@ fn rules_catalog_serializes_the_versioned_web_contract() {
     let catalog: Value = serde_json::from_str(&rules_catalog_json().expect("rules catalog JSON"))
         .expect("valid rules catalog JSON");
 
+    let story: Value = serde_json::from_str(include_str!(
+        "../../apps/web/stories/fixtures/rules-catalog.json"
+    ))
+    .unwrap();
+    assert_eq!(catalog["ruleModules"], story["ruleModules"]);
     assert_eq!(catalog["version"], 1);
     assert_eq!(catalog["ruleModules"].as_array().unwrap().len(), 13);
     assert_eq!(

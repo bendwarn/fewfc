@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 
+import { resolve } from 'node:path'
+
 type RecordValue = Record<string, unknown>
 
 interface Options {
@@ -68,7 +70,7 @@ function text(bytes: Uint8Array): string {
 
 function sqlite(database: string, sql: string): string {
   try {
-    const result = Bun.spawnSync(['sqlite3', '-json', database, sql], {
+    const result = Bun.spawnSync(['sqlite3', '-readonly', '-json', database, sql], {
       stdout: 'pipe',
       stderr: 'pipe',
     })
@@ -77,10 +79,6 @@ function sqlite(database: string, sql: string): string {
   } catch (error) {
     fail(`sqlite3 failed for ${database}: ${error instanceof Error ? error.message : String(error)}`)
   }
-}
-
-function absolutePath(path: string): string {
-  return Bun.fileURLToPath(new URL(path, Bun.pathToFileURL('.')))
 }
 
 function isRecord(value: unknown): value is RecordValue {
@@ -110,8 +108,12 @@ function sqliteFiles(root: string): string[] {
 }
 
 function locateDatabase(options: Options): string {
-  if (options.database) return absolutePath(options.database)
-  const wrangler = Bun.fileURLToPath(new URL('apps/web/.wrangler', Bun.pathToFileURL(`${options.repo}/`)))
+  if (options.database) {
+    const path = resolve(options.database)
+    if (roomName(path) !== options.roomId) fail('Database does not identify the requested room')
+    return path
+  }
+  const wrangler = resolve(options.repo, 'apps/web/.wrangler')
   const matches = sqliteFiles(wrangler).filter(database => roomName(database) === options.roomId)
   if (matches.length === 0) fail(`room ${options.roomId} was not found under ${wrangler}`)
   if (matches.length > 1) {
@@ -120,7 +122,7 @@ function locateDatabase(options: Options): string {
       .join('\n  ')
     fail(`room exists in multiple Wrangler stores; rerun with --database:\n  ${candidates}`)
   }
-  return matches[0]
+  return matches[0]!
 }
 
 function readValue(database: string, key: 'metadata' | 'snapshot'): unknown {
@@ -132,7 +134,8 @@ function readValue(database: string, key: 'metadata' | 'snapshot'): unknown {
     const decoder = Bun.which('node')
     if (!decoder) fail('Node.js is required to decode Miniflare V8 values')
     const bridge = Bun.fileURLToPath(new URL('./decode-v8.mjs', import.meta.url))
-    const result = Bun.spawnSync([decoder, bridge, Uint8Array.fromHex(hex).toBase64()], {
+    const result = Bun.spawnSync([decoder, bridge], {
+      stdin: Buffer.from(hex, 'hex'),
       stdout: 'pipe',
       stderr: 'pipe',
     })

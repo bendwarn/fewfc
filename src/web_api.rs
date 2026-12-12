@@ -718,15 +718,16 @@ fn recorded_decision_prefix(
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ApiRequest {
     action: ApiAction,
     viewer: Option<String>,
     record: Option<Vec<RecordedDecision>>,
     #[serde(default)]
     setup: Option<WebGameSetup>,
-    #[serde(default, rename = "firstPlayer")]
+    #[serde(default)]
     first_player: Option<String>,
-    #[serde(default, rename = "deckSeed")]
+    #[serde(default)]
     deck_seed: Option<String>,
 }
 
@@ -766,7 +767,11 @@ struct WebSetupDeckList {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 #[serde(deny_unknown_fields)]
 enum ApiAction {
     ComputerDecision {
@@ -820,63 +825,56 @@ enum ApiAction {
     },
     TrustedRandomHandCandidates {
         player: String,
-        #[serde(rename = "candidateAction")]
         candidate_action: Box<ApiAction>,
     },
     PerformFormation {
         player: String,
-        #[serde(rename = "formationId")]
         formation_id: String,
         cards: Vec<CardInstanceId>,
-        #[serde(default, rename = "starSubstitutionCard")]
+        #[serde(default)]
         star_substitution_card: Option<CardInstanceId>,
-        #[serde(default, rename = "matchOptionRole")]
+        #[serde(default)]
         match_option_role: Option<String>,
-        #[serde(default, rename = "matchOptionCard")]
+        #[serde(default)]
         match_option_card: Option<CardInstanceId>,
-        #[serde(default, rename = "matchOptionSlots")]
+        #[serde(default)]
         match_option_slots: Option<usize>,
-        #[serde(default, rename = "trustedRandomCards")]
+        #[serde(default)]
         trusted_random_cards: Option<Vec<CardInstanceId>>,
     },
     ChangeProfession {
         player: String,
-        #[serde(rename = "professionId")]
         profession_id: String,
         cards: Vec<CardInstanceId>,
     },
     ActivateProfessionAbility {
         player: String,
-        #[serde(rename = "abilityId")]
         ability_id: String,
         cards: Vec<CardInstanceId>,
-        #[serde(default, rename = "targetCard")]
+        #[serde(default)]
         target_card: Option<CardInstanceId>,
-        #[serde(default, rename = "declaredElement")]
+        #[serde(default)]
         declared_element: Option<crate::domain::Element>,
-        #[serde(default, rename = "declaredLevel")]
+        #[serde(default)]
         declared_level: Option<u32>,
     },
     UseSpiritSkill {
         player: String,
         skill: crate::domain::SpiritSkill,
-        #[serde(default, rename = "selectedCard")]
+        #[serde(default)]
         selected_card: Option<CardInstanceId>,
-        #[serde(default, rename = "declaredLevel")]
+        #[serde(default)]
         declared_level: Option<u32>,
-        #[serde(default, rename = "trustedRandomCards")]
+        #[serde(default)]
         trusted_random_cards: Option<Vec<CardInstanceId>>,
     },
     AnswerChoice {
         player: String,
-        #[serde(rename = "choiceId")]
         choice_id: ChoiceId,
         answer: ChoiceAnswer,
     },
     ResolveRandomness {
-        #[serde(rename = "requestId")]
         request_id: String,
-        #[serde(rename = "shuffledOrder")]
         shuffled_order: Vec<CardInstanceId>,
     },
     RetrievePreviousTurnDiscard {
@@ -1858,9 +1856,7 @@ enum ApiResult {
         response: ApiResponse,
     },
     ReplayFrame {
-        #[serde(rename = "currentStep")]
         current_step: usize,
-        #[serde(rename = "totalSteps")]
         total_steps: usize,
         state: WebPublicGameState,
         battle_record: WebBattleRecord,
@@ -5071,23 +5067,23 @@ impl PlayerVocabulary {
 }
 
 #[derive(Serialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum WebPlayableAction {
     PerformFormation {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         id: String,
         name: String,
         category: WebFormationCategory,
         detail: Option<PlayerFacingActionDetail>,
         cards: Vec<CardInstanceId>,
-        #[serde(rename = "starSubstitution")]
         star_substitution: Option<WebStarElementSubstitution>,
-        #[serde(rename = "matchOption")]
         match_option: Option<WebFormationMatchOption>,
     },
     ChangeProfession {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         id: String,
         name: String,
@@ -5095,45 +5091,34 @@ enum WebPlayableAction {
         cards: Vec<CardInstanceId>,
     },
     ActivateProfessionAbility {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         id: String,
         name: String,
         detail: Option<PlayerFacingActionDetail>,
         cards: Vec<CardInstanceId>,
-        #[serde(rename = "targetCard")]
         target_card: Option<CardInstanceId>,
-        #[serde(rename = "declaredElement")]
         declared_element: Option<String>,
-        #[serde(rename = "declaredLevel")]
         declared_level: Option<u32>,
-        #[serde(rename = "inputRequirement")]
         input_requirement: Option<crate::rules::ActionInputRequirement>,
     },
     UseSpiritSkill {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         id: String,
         name: String,
         detail: Option<PlayerFacingActionDetail>,
         cards: Vec<CardInstanceId>,
-        #[serde(rename = "selectedCard")]
         selected_card: Option<CardInstanceId>,
-        #[serde(rename = "declaredLevel")]
         declared_level: Option<u32>,
     },
     TriggerSecretStrategy {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         option: WebSecretStrategyOption,
     },
     RetrievePreviousTurnDiscard {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         detail: Option<PlayerFacingActionDetail>,
     },
     Pass {
-        #[serde(rename = "commandRole")]
         command_role: crate::rules::MainPhaseCommandRole,
         detail: Option<PlayerFacingActionDetail>,
         reason: PassActionReason,
@@ -9358,6 +9343,23 @@ mod tests {
         let json = serde_json::to_value(web_state).expect("web state should serialize");
 
         assert_eq!(json["professionCatalog"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn formation_command_round_trips_exact_web_keys() {
+        let json = serde_json::json!({
+            "type": "performFormation",
+            "player": "alice",
+            "formationId": "defense",
+            "cards": [1, 2],
+            "starSubstitutionCard": 1,
+            "matchOptionRole": "attack",
+            "matchOptionCard": 2,
+            "matchOptionSlots": 1,
+            "trustedRandomCards": [3],
+        });
+        let action: ApiAction = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(action).unwrap(), json);
     }
 
     #[test]

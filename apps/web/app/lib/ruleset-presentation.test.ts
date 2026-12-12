@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { ruleModules } from '../../stories/fixtures/rules-catalog.json'
 import type { RuleModuleSpec } from '../types/fewfc'
 import { presentRoomRuleDifferences, ruleModuleLabel } from '../../shared/utils/ruleset-presentation'
 
@@ -19,4 +20,21 @@ test('module names omit category prefixes already supplied by the group', () => 
   expect(ruleModuleLabel('spirit')).toBe('精靈')
   expect(ruleModuleLabel('totem-formation')).toBe('圖騰法陣')
   expect(ruleModuleLabel('future-module')).toBe('其他規則')
+})
+
+test('unknown module IDs never expose object properties or duplicate fallback labels', () => {
+  for (const id of Object.getOwnPropertyNames(Object.prototype)) {
+    expect(ruleModuleLabel(id)).toBe('其他規則')
+  }
+  const modules = ['future', 'pouch', 'constructor', 'star', 'spirit', 'new', 'pouch']
+    .map((id): RuleModuleSpec => ({ id, category: 'theme', defaultEnabled: true, dependencies: [] }))
+  expect(presentRoomRuleDifferences(modules, ['future', 'star'])).toBe('停用：錦囊、其他規則、精靈')
+})
+
+test('every catalog module has its own Chinese label', () => {
+  for (const { id } of ruleModules) {
+    const label = ruleModuleLabel(id)
+    expect(label, id).toMatch(/\p{Script=Han}/u)
+    expect(label, id).not.toBe('其他規則')
+  }
 })
