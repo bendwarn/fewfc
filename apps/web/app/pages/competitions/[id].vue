@@ -36,7 +36,9 @@
         :session-identity="null"
         :context-revision="null"
         :context-ready="sessionLoaded"
-      />
+      >
+        <template #reviews><CompetitionReview :key="competitionId" :competition-id="competitionId" /></template>
+      </CompetitionTournamentView>
     </section>
 
     <section v-else-if="!competitionId" class="panel status-panel" role="status">
@@ -152,6 +154,13 @@
         @submit-deck="mutate"
       />
 
+      <CompetitionReview
+        v-if="registrationInCurrentScope"
+        ref="review"
+        :key="JSON.stringify(['review', competitionId, session.userId.value])"
+        :competition-id="competitionId"
+        @changed="loadRegistration"
+      />
       <CompetitionRefereeDesk
         v-if="session.userId.value && registrationInCurrentScope"
         :key="JSON.stringify([competitionId, session.userId.value])"
@@ -159,6 +168,7 @@
         :session-user-id="session.userId.value"
         :organizer-id="registration.organizer"
         :busy="actionsDisabled"
+        @clock-changed="review?.refresh()"
         @changed="loadRegistration"
       />
 
@@ -317,6 +327,7 @@
 
 <script setup lang="ts">
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import CompetitionReview from '~/components/CompetitionReview.vue'
 import CompetitionRefereeDesk from '~/components/CompetitionRefereeDesk.vue'
 import CompetitionRoundPublication from '~/components/CompetitionRoundPublication.vue'
 import type { CompetitionRoundPublicationIntent } from '~/lib/competition-round-publication'
@@ -347,6 +358,7 @@ definePageMeta({ key: false })
 const route = useRoute()
 const router = useRouter()
 const session = usePlayerSession()
+const review = ref<InstanceType<typeof CompetitionReview> | null>(null)
 const competitionId = computed(() => typeof route.params.id === 'string' ? route.params.id.trim() : '')
 const isTestCompetition = computed(() => useRuntimeConfig().public.appEnv === 'development' && competitionId.value.startsWith('test-'))
 const sessionLoaded = ref(false)

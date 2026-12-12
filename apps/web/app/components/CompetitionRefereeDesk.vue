@@ -100,7 +100,7 @@ import { apiErrorStatus } from '../lib/competition-registration'
 import { presentApiError } from '../lib/api-error-presentation'
 
 const props = defineProps<{ competitionId: string; sessionUserId: string; organizerId: string; busy: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; clockChanged: [] }>()
 const labels = { clockPause: '暫停時計', clockResume: '恢復時計', forfeitMatch: '判棄權' }
 const desk = shallowRef<CompetitionRefereeDesk | null>(null)
 const sample = shallowRef<CompetitionRoomMatchClockReadValue | null>(null)
@@ -163,7 +163,10 @@ async function refresh() {
       || data.organizerId !== props.organizerId
       || (data.organizerId !== props.sessionUserId && !data.refereeIds.includes(props.sessionUserId)))) throw new Error()
     const previous = match.value
+    const updateReviews = desk.value !== null && desk.value.matches.some(item =>
+      data?.matches.find(next => next.matchId === item.matchId)?.pauseConfirmed !== item.pauseConfirmed)
     desk.value = data
+    if (updateReviews) emit('clockChanged')
     if (!match.value || previous?.gameId !== match.value.gameId || previous.matchRevision !== match.value.matchRevision) {
       matchId.value = data?.matches.length === 1 ? data.matches[0]!.matchId : ''
       resetDraft()

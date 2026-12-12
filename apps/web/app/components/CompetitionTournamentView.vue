@@ -42,6 +42,7 @@
         <h3 id="publication-title">本場賽事已完成</h3>
         <p class="muted">完成時間：{{ new Date(tournament.publication.completedAtTrustedTimeMs).toLocaleString('zh-TW') }}</p>
 
+        <slot name="reviews" />
         <section class="published-replays" aria-labelledby="published-replays-title">
           <h4 id="published-replays-title">公開重播</h4>
           <p v-if="!tournament.publication.replays.length" class="muted">本場賽事沒有可公開的對局重播。</p>

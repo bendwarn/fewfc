@@ -88,6 +88,7 @@ it('指定裁判暫停與恢復共用權威取樣，等待房間確認時不能�
   expect(fetchMock.mock.calls[2]?.[1].body).toEqual({ action: 'pause', commandId: expect.any(String),
     expectedMatchRevision: 4, reason: '斷線' })
   expect(wrapper.text()).toContain('等候遊戲房確認')
+  expect(wrapper.emitted('clockChanged')).toBeUndefined()
   await wrapper.get('input').setValue('完成')
   expect(wrapper.get('.primary-button').attributes('disabled')).toBeDefined()
   expect(wrapper.find('fieldset').exists()).toBe(false)
@@ -95,6 +96,7 @@ it('指定裁判暫停與恢復共用權威取樣，等待房間確認時不能�
   await wrapper.get('header button').trigger('click')
   await flushPromises()
   expect(wrapper.get('.primary-button').text()).toBe('恢復時計')
+  expect(wrapper.emitted('clockChanged')).toHaveLength(1)
   expect(wrapper.text()).toContain('0.901 秒')
   const next = response(false, ['ref'])
   next.desk.matches[0]!.matchRevision = 6
@@ -105,6 +107,7 @@ it('指定裁判暫停與恢復共用權威取樣，等待房間確認時不能�
   await flushPromises()
   expect(fetchMock.mock.calls[7]?.[1].body).toMatchObject({ action: 'resume', expectedMatchRevision: 5 })
   expect(wrapper.get('.primary-button').text()).toBe('暫停時計')
+  expect(wrapper.emitted('clockChanged')).toHaveLength(2)
 })
 
 it('判棄權需理由、選隊與確認，未知結果沿用原命令，收到一致收據才刷新賽程', async () => {

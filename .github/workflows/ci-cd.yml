@@ -63,6 +63,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: bun run test:storybook
       - run: bun run test:storybook:layout
+      - run: bun run test:component tests/component/Competition
       - run: bun run test:e2e
       - run: bun run test:worktree
       - run: bun run test:unit

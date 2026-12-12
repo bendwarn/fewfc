@@ -1,5 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { validReview, type ReviewScope, type ReviewInput, type ReviewCommand, type ReviewDesk,
+  type ReviewStage, type ReviewPreview, type ReviewRecord } from '../../shared/competition-review'
 import { DurableObject } from 'cloudflare:workers'
 import {
   isJsonObject,
@@ -19,6 +21,7 @@ import {
   type MatchResult,
   type StageConfig,
   type QualifiedStageTemplate,
+  type StageQualificationMapping,
   type RoundKind,
   type PublicCompetitionSuccess,
   type CompetitionRuling,
@@ -154,6 +157,8 @@ interface GameRoomNamespace {
   idFromName(name: string): DurableObjectId
   get(id: DurableObjectId): {
     createCompetitionGame(request: CompetitionGameCreateRequest): Promise<unknown>
+    holdCompetitionGame?(request: CompetitionGameAdmissionRequest, release: boolean): Promise<unknown>
+    revokeCompetitionGame?(request: CompetitionGameAdmissionRequest): Promise<unknown>
     releaseCompetitionGame?(request: CompetitionGameAdmissionRequest): Promise<unknown>
     synchronizeCompetitionClock(request: CompetitionClockControlRequest): Promise<unknown>
     getCompetitionClockControlEligibility?(request: CompetitionGameClockControlEligibilityRequest): Promise<unknown>
@@ -471,6 +476,7 @@ type MatchExecuteOperation = CompetitionRoomMatchOperation
 type RoomFailure = { ok: false; error: { code: string; message: string } }
 type RoomSuccess<T> = { ok: true; value: T }
 type ReceiptKind =
+  | 'review'
   | 'forfeitMatch'
   | 'announceRound'
   | 'execute'
@@ -499,7 +505,23 @@ interface ScheduledMatchMaterialization {
   result: JsonValue
 }
 
-const SCHEMA_VERSION = 18
+type ReviewWork = {
+  prior: JsonObject
+  tournament: JsonObject
+  qualifications: Record<string, JsonObject>
+  publications: RoundPublicationRow[]
+  matchRevision: number
+}
+type ReviewRow = {
+  [key: string]: string | number | null
+  command_id: string
+  record_json: string
+  work_json: string | null
+  phase: 'hold' | 'revoke' | 'release' | 'done'
+}
+type ReviewPlan = { preview: ReviewPreview; work: ReviewWork }
+
+const SCHEMA_VERSION = 19
 
 const OPERATION_NAMES: CompetitionOperationName[] = [
   'registrationCreate',
@@ -626,7 +648,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       ? competitionRoundReadyCutoffMs(request.roundStartMs)
       : null
     const releaseNotBeforeMs = cutoff ?? 0
-    const result = await this.serialized(() => this.announceRoundInternal(request, releaseNotBeforeMs))
+    const result = await this.serialized(() => this.announceRoundInternal(request, releaseNotBeforeMs, false, true))
     if (result.ok && !result.value.idempotent) {
       // 原成功收據不回填 ACK；先持久成功再排工作，排程失敗亦獨立嘗試交付。
       const scheduled = await this.serialized(async () => {
@@ -837,6 +859,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
   }
 
   override async alarm(): Promise<void> {
+    await this.deliverReview()
     await this.serialized(async () => {
       try {
         const current = this.meta()
@@ -1372,6 +1395,21 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         )
       }
 
+      if (currentVersion < 19) {
+        this.storage.sql.exec(`CREATE TABLE competition_reviews (
+          command_id TEXT PRIMARY KEY, match_id TEXT NOT NULL,
+          record_json TEXT NOT NULL, work_json TEXT, archived_game_json TEXT,
+          phase TEXT NOT NULL CHECK (phase IN ('hold','revoke','release','done'))
+        )`)
+        this.storage.sql.exec(`CREATE TABLE competition_reannouncement (
+          stage_id TEXT NOT NULL, round_number INTEGER NOT NULL, old_start_ms INTEGER NOT NULL,
+          PRIMARY KEY(stage_id, round_number)
+        )`)
+        this.storage.sql.exec(
+          'INSERT INTO competition_schema_migrations (version, applied_at_trusted_time_ms) VALUES (19, 0)',
+        )
+      }
+
       const finalVersion = this.storage.sql.exec<{
         [key: string]: ArrayBuffer | string | number | null
         version: number
@@ -1388,6 +1426,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     input: CompetitionRoomAnnounceRoundRequest,
     releaseNotBeforeMs = 0,
     requiresReferee = false,
+    manual = false,
   ): Promise<CompetitionRoomAnnounceRoundResult> {
     if (!isCompetitionRoomAnnounceRoundRequest(input)) {
       return roomFailure('invalidRequest', 'round announcement request is invalid')
@@ -1462,6 +1501,11 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       || cutoff === null || (!requiresReferee && request.trustedTimeMs > cutoff)) {
       return roomFailure('roundNotPublishable', 'round start must allow the complete room readiness window')
     }
+    const reannounce = this.reannouncements().find(item =>
+      item.stageId === request.stageId && item.roundNumber === request.roundNumber)
+    if (this.pendingReview() || this.hasOpenDispute() || (reannounce && (!manual || request.roundStartMs === reannounce.oldStartMs))) {
+      return roomFailure('roundNotPublishable', 'the organizer must announce a new start time after review')
+    }
     if (this.currentRoundPublication(request.stageId, request.roundNumber)) {
       return roomFailure('roundAlreadyPublished', 'the current round already has an immutable publication')
     }
@@ -1497,7 +1541,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         const row = typeof previous.matchId === 'string' ? this.match(previous.matchId) : undefined
         if (!row || row.stage_id !== request.stageId) throw new Error('previous round match is missing')
         const checkpoint = parseJsonObject(row.match_checkpoint_json, 'previous match checkpoint')
-        if (this.hasConfirmedForfeit(row, state, previous)) continue
+        if (this.hasConfirmedForfeit(row, state, previous) || this.correctedResult(row, previous)) continue
         const submission = latestSubmissionFromCheckpoint(checkpoint)
         const scopedState: CompetitionServerState = {
           registration: null, clock: null, tournament: null, matches: { [row.match_id]: checkpoint },
@@ -1621,6 +1665,10 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
          VALUES (?, ?, ?, ?, ?, 1, 'materializing', NULL, ?, ?, ?)`,
         roundRef.roundGenerationId, request.stageId, request.roundNumber, request.roundStartMs, releaseNotBeforeMs,
         requiresReferee ? 1 : 0, JSON.stringify(manifest), request.trustedTimeMs,
+      )
+      if (reannounce) this.storage.sql.exec(
+        'DELETE FROM competition_reannouncement WHERE stage_id = ? AND round_number = ?',
+        request.stageId, request.roundNumber,
       )
       for (const room of prepared) {
         updated.matches[room.matchId] = room.checkpoint
@@ -1910,6 +1958,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       return roomFailure('forbidden', 'only the active persisted organizer may ingest initial GameStarted')
     }
 
+    if (this.pendingReview()?.phase === 'revoke') return roomFailure('reviewPending', 'wait for retirement')
     const evidence = request.evidence
     const { roundRef } = evidence.bindingRef
     const headerRows = this.storage.sql.exec<RoundPublicationRow>(
@@ -2323,7 +2372,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         const row = typeof previous.matchId === 'string' ? this.match(previous.matchId) : undefined
         if (!row || row.stage_id !== header.stage_id) throw new Error('previous match authority is missing')
         const checkpoint = parseJsonObject(row.match_checkpoint_json, 'previous match')
-        if (this.hasConfirmedForfeit(row, state, previous)) {
+        if (this.hasConfirmedForfeit(row, state, previous) || this.correctedResult(row, previous)) {
           matches.push(row)
           continue
         }
@@ -2751,7 +2800,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
 
   /** T 到期後只判定在 T 前已完整開放的房間；決策與賽果都透過持久 outbox 重試。 */
   private async claimNoShowRuling(now: number): Promise<NoShowDeliveryClaim | null> {
-    if (!safeNonNegativeInteger(now)) return null
+    if (!safeNonNegativeInteger(now) || this.pendingReview()) return null
     const candidate = this.storage.sql.exec<NoShowOutboxRow>(
       `SELECT * FROM competition_no_show_outbox
        WHERE status = 'pending' AND next_attempt_at_ms <= ?
@@ -3220,7 +3269,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
         })
         accepted = consumeGameRoomReadyAck(ack, bindingRef) !== null
         if (!accepted) errorCode = 'invalidGameRoomAck'
-        else if (claim.row.game_number > 1) {
+        else if (claim.row.game_number > 1 || claim.binding.roundRef.roundGenerationId.startsWith('rematch-')) {
           accepted = false
           const release = stub.releaseCompetitionGame
           if (typeof release !== 'function') throw new Error('game room release capability unavailable')
@@ -3572,6 +3621,8 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       return parseStoredExecuteResult(receipt.response_json)
     }
 
+    if (request.operation.type.startsWith('tournament') && request.operation.type !== 'tournamentView'
+      && (this.pendingReview() || this.hasOpenDispute())) return roomFailure('reviewPending', 'await decision')
     const acl = this.acl(request.callerUserId)
     const canAttemptRegistration = isPlayerRegistrationOperation(request.operation)
     if ((!acl || !acl.active) && !canAttemptRegistration) {
@@ -3900,6 +3951,11 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     const row = this.match(request.matchId)
     if (!row) return roomFailure('matchNotFound', 'match row does not exist')
     if (row.tournament_result_confirmed_at_ms !== null && this.forfeitReceipt(row.match_id)) return roomFailure('matchClosed', 'the match has been forfeited')
+    if ((request.operation.type === 'clockResume' || request.operation.type === 'matchCorrectRuling')
+      && this.hasOpenDispute(row.match_id)) return roomFailure('reviewPending', 'await adjudication')
+    if (this.closedByReview(row.match_id) || (request.operation.type === 'matchCorrectRuling'
+      && (this.competitionCompletion(current.competition_id) || this.pendingReview()
+        || this.hasPublishedSuccessor(current, row)))) return roomFailure('matchClosed', 'review required')
     const currentRevision = row?.revision ?? 0
     if (request.expectedMatchRevision !== currentRevision) {
       return roomFailure('matchRevisionConflict', 'expected match revision does not match match revision')
@@ -4461,6 +4517,8 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     const inputClock = row.clock_checkpoint_json === null || row.clock_checkpoint_json === undefined
       ? null
       : parseJsonObject(row.clock_checkpoint_json, 'clock checkpoint')
+    if (this.closedByReview(row.match_id)) return roomFailure('matchClosed', 'reviewed match is closed')
+    if (this.pendingReview()?.phase === 'revoke') return roomFailure('reviewPending', 'wait for retirement')
     const structureError = validateTerminalIngestStructure(request, inputCheckpoint, inputClock)
     if (structureError) return roomFailure(structureError.code, structureError.message)
 
@@ -5085,6 +5143,8 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       }
       return parseStoredStartScheduledMatchResult(receipt.response_json, request)
     }
+    if (this.pendingReview() || this.hasOpenDispute() || this.reannouncements().some(item =>
+      item.stageId === request.stageId)) return roomFailure('reviewPending', 'await reannouncement')
 
     const current = this.meta()
     if (!current) return roomFailure('notInitialized', 'competition room is not initialized')
@@ -6096,6 +6156,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
   }
 
   private async publishNextAutomaticProgression(): Promise<'announced' | 'retry' | 'none'> {
+    if (this.pendingReview() || this.reannouncements().length || this.hasOpenDispute()) return 'none'
     let createdStage = false
     for (;;) {
       const stageTransition = await this.advanceNextAnnouncedStageIfReady()
@@ -6156,6 +6217,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
 
   /** 只在全部公告階段收尾、賽果閉合且正式名次不再待裁決時凍結公開資料。 */
   private async completeCompetitionIfReady(): Promise<void> {
+    if (this.pendingReview() || this.hasOpenDispute()) return
     const current = this.meta()
     if (!current || this.competitionCompletion(current.competition_id)) return
     let state: CompetitionServerState
@@ -8312,6 +8374,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       ...noShowJobs.map(due => due > now ? due : checkedRoundRetryTime(now, 1_000)),
       ...this.roundsWaitingForReleaseWindow().map(header => header.release_not_before_ms),
       ...this.roundsReadyForRelease().map(() => checkedRoundRetryTime(now, 1_000)),
+      ...(this.pendingReview() ? [checkedRoundRetryTime(now, 2_000)] : []),
       ...additionalDueTimes,
     ].filter(safeNonNegativeInteger)
     if (dueTimes.length) {
@@ -8631,6 +8694,574 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       && sameJson(scheduled.result, receipt.result)
   }
 
+  private reannouncements(): ReviewDesk['announcements'] {
+    return this.storage.sql.exec<ReviewDesk['announcements'][number]>(
+      'SELECT stage_id AS stageId, round_number AS roundNumber, old_start_ms AS oldStartMs FROM competition_reannouncement',
+    ).toArray()
+  }
+
+  private hasOpenDispute(matchId?: string): boolean {
+    const disputes = this.storage.sql.exec<ReviewRow>(
+      "SELECT record_json FROM competition_reviews WHERE json_extract(record_json, '$.status') = 'needsDecision'",
+    ).toArray()
+    return disputes.some(row => {
+      const record: ReviewRecord = JSON.parse(row.record_json)
+      return !matchId || record.matchId === matchId || record.impacts.some(impact =>
+        impact.before.pairs.some(pair => pair.matchId === matchId))
+    })
+  }
+
+  private pendingReview(): ReviewRow | undefined {
+    return this.storage.sql.exec<ReviewRow>("SELECT * FROM competition_reviews WHERE phase != 'done' LIMIT 1").toArray()[0]
+  }
+
+  private reviewRecord(commandId: string): ReviewRecord {
+    return JSON.parse(this.storage.sql.exec<ReviewRow>(
+      'SELECT record_json FROM competition_reviews WHERE command_id = ?', commandId,
+    ).one().record_json)
+  }
+
+  private correctedResult(row: MatchRow, previous: JsonObject): boolean {
+    const last = this.storage.sql.exec<ReviewRow>(
+      `SELECT record_json FROM competition_reviews WHERE match_id = ?
+        AND json_extract(record_json, '$.status') = 'applied'
+        AND json_extract(record_json, '$.action.type') = 'correct' ORDER BY rowid DESC LIMIT 1`, row.match_id,
+    ).toArray()[0]
+    if (!last || row.tournament_result_confirmed_at_ms === null) return false
+    const record: ReviewRecord = JSON.parse(last.record_json)
+    return record.action.type === 'correct' && record.stageId === row.stage_id
+      && sameJson(previous.result, record.action.replacement)
+  }
+
+  private closedByReview(matchId: string): boolean {
+    return !!this.storage.sql.exec(
+      `SELECT 1 FROM competition_round_room_ledger WHERE match_id = ? AND status = 'revoked'
+       UNION ALL SELECT 1 FROM competition_reviews WHERE match_id = ?
+         AND json_extract(record_json, '$.action.type') = 'correct'
+         AND json_extract(record_json, '$.status') IN ('pending','applied') LIMIT 1`, matchId, matchId,
+    ).toArray().length
+  }
+
+  private hasPublishedSuccessor(current: CompetitionMetaRow, row: MatchRow): boolean {
+    const tournament = parseServerState(current.server_state_json).tournament
+    if (!tournament) return false
+    const stages = reviewStages(tournament).map(reviewStage)
+    const index = stages.findIndex(stage => stage.stageId === row.stage_id)
+    const pair = stages[index]?.pairs.find(item => item.matchId === row.match_id)
+    return !!pair && (index < stages.length - 1 || stages[index]!.pairs.some(item =>
+      item.roundNumber > pair.roundNumber && !!this.currentRoundPublication(stages[index]!.stageId, item.roundNumber)))
+  }
+
+  async readReviews(competitionId: string, callerUserId: string | null): Promise<CompetitionRoomResult<ReviewDesk>> {
+    return this.serialized(async () => {
+      const current = this.meta()
+      if (!current || current.competition_id !== competitionId) return roomFailure('notInitialized', 'competition unavailable')
+      const caller = callerUserId ? this.acl(callerUserId) : undefined
+      const organizer = current.organizer_user_id === callerUserId && caller?.active === 1
+      const referee = caller && this.canReferee(current, caller)
+      const completed = !!this.competitionCompletion(competitionId)
+      const history: ReviewRecord[] = this.storage.sql.exec<ReviewRow>(
+        'SELECT record_json FROM competition_reviews ORDER BY rowid DESC',
+      ).toArray().map(row => JSON.parse(row.record_json))
+      const choices: ReviewDesk['choices'] = []
+      const state = parseServerState(current.server_state_json)
+      if (caller && referee && state.tournament) {
+        for (const stage of reviewStages(state.tournament).map(reviewStage)) {
+          for (const pair of stage.pairs) {
+            if (!pair.started) continue
+            const row = this.match(pair.matchId)
+            if (!row || validateClockReferee(caller.user_id, parseJsonObject(row.match_checkpoint_json, 'match'), this.activeReferees())
+              || await this.validateRefereeOwnMatch(current, row, caller, current.updated_trusted_time_ms)) continue
+            const schedule = findScheduledMatch(state.tournament, pair.matchId, true, true)
+            if (!schedule?.started) continue
+            let gameNumber = schedule.result ? null : currentControllableGameNumber(row, state)
+            if (gameNumber && !completed) {
+              const link = this.gameProvision(pair.matchId, gameNumber) ?? await this.confirmedRoundParticipantLink(pair.matchId, gameNumber)
+              if (!link || !this.pauseConfirmed(row, { gameId: link.game_id, gameNumber })) continue
+            } else if (!schedule.result) {
+              const submitted = await this.submittedReplaySlot(row)
+              if (!submitted || completed) continue
+              gameNumber = submitted.game_number
+            }
+            choices.push({ stageId: stage.stageId, matchId: pair.matchId, teams: pair.teams,
+              result: schedule.result as MatchResult | null, gameNumber })
+          }
+        }
+      }
+      return roomSuccess({ competitionId, revision: current.revision, organizer, completed, choices,
+        announcements: organizer ? this.reannouncements() : [],
+        history: history.filter(item => organizer || referee || (completed && item.status === 'applied')) })
+    })
+  }
+
+  async previewReview(scope: ReviewScope, request: ReviewInput): Promise<CompetitionRoomResult<ReviewPreview>> {
+    if (!validScope(scope) || !validReview(request, false)) return roomFailure('invalidRequest', 'invalid preview')
+    const input = structuredClone(request)
+    const identity = structuredClone(scope)
+    return this.serialized(async () => {
+      const plan = await this.planReview(identity, input)
+      return plan.ok ? roomSuccess(plan.value.preview) : plan
+    })
+  }
+
+  // 已交付結果、尚未開始下一局時，只能取代最後一次提交。已發布的後續局不能被截斷。
+  private async submittedReplaySlot(row: MatchRow): Promise<GameProvisionRow | undefined> {
+    const view = parseOptionalProjection(row.match_projection_json)?.public
+    const match = isJsonObject(view) ? view.match : null
+    if (!isJsonObject(match) || !['awaitingFirstPlayer', 'awaitingReferee'].includes(String(match.status))
+      || !Array.isArray(match.games) || !match.games.length) return
+    const number = match.games.length
+    const checkpoint = parseJsonObject(row.match_checkpoint_json, 'match')
+    const last = Array.isArray(checkpoint.history) ? checkpoint.history.at(-1) : null
+    if (!isJsonObject(last) || last.type !== 'submitGame' || !latestSubmissionFromCheckpoint(checkpoint)
+      || this.gameProvision(row.match_id, number + 1)) return
+    const link = this.gameProvision(row.match_id, number) ?? await this.confirmedRoundParticipantLink(row.match_id, number)
+    return link?.status === 'provisioned' ? link : undefined
+  }
+
+  private async planReview(scope: ReviewScope, input: ReviewInput): Promise<CompetitionRoomResult<ReviewPlan>> {
+    const { competitionId, callerUserId, trustedTimeMs } = scope
+    const { matchId, stageId, action } = input
+    const current = this.meta()
+    const caller = this.acl(callerUserId)
+    if (!current || current.competition_id !== competitionId || !caller || !this.canReferee(current, caller)) {
+      return roomFailure('forbidden', 'referee required')
+    }
+    if (this.pendingReview() || (action.type === 'correct' && this.hasOpenDispute())) {
+      return roomFailure('reviewPending', 'review pending')
+    }
+    const row = this.match(matchId)
+    if (!row || row.stage_id !== stageId) return roomFailure('matchNotFound', 'wrong match or stage')
+    if (trustedTimeMs < Math.max(row.last_trusted_time_ms, current.updated_trusted_time_ms)) {
+      return roomFailure('trustedTimeRegression', 'review time regressed')
+    }
+    const denied = validateClockReferee(callerUserId, parseJsonObject(row.match_checkpoint_json, 'match'), this.activeReferees())
+      ?? await this.validateRefereeOwnMatch(current, row, caller, trustedTimeMs)
+    if (denied) return roomFailure(denied.code, denied.message)
+    const state = parseServerState(current.server_state_json)
+    if (!state.tournament || !participantMatchTeams(row, state, false, !!this.forfeitReceipt(matchId))) {
+      return roomFailure('matchClosed', 'inactive or retired match')
+    }
+    const schedule = findScheduledMatch(state.tournament, matchId, true, true)
+    if (!schedule?.started) return roomFailure('matchClosed', 'match has not started')
+    const completed = !!this.competitionCompletion(competitionId)
+    const work: ReviewWork = { prior: state.tournament, tournament: structuredClone(state.tournament),
+      publications: [], qualifications: {}, matchRevision: row.revision }
+    const preview: ReviewPreview = { ...input, previous: schedule.result as MatchResult | null,
+      previewId: '', impacts: [], game: null, needsDecision: false, completed }
+    if (action.type === 'rematch') {
+      if (completed) return roomFailure('eventClosed', 'cannot replay a completed event')
+      if (schedule.result) return roomFailure('matchClosed', 'match already decided')
+      const submitted = await this.submittedReplaySlot(row)
+      if (submitted) preview.game = { gameId: submitted.game_id, gameNumber: submitted.game_number }
+      else {
+        const sample = await this.readMatchClockInternal({ ...scope, matchId })
+        if (!sample.ok) return sample
+        const { game, clock, matchStatus } = sample.value
+        if (!game || matchStatus !== 'open' || !clock.paused || clock.awaitingAuthority || !this.pauseConfirmed(row, game)) {
+          return roomFailure('pauseRequired', 'await a confirmed pause')
+        }
+        preview.game = { gameId: game.gameId, gameNumber: game.gameNumber }
+      }
+    } else {
+      if (!schedule.result || sameJson(schedule.result, action.replacement)) return roomFailure('invalidRequest', 'result unchanged')
+      const result = await this.planCorrection(current, state, schedule, work, preview, scope)
+      if (!result.ok) return result
+    }
+    preview.previewId = await semanticFingerprint({ competitionId, callerUserId, revision: current.revision, preview, work })
+    return roomSuccess({ preview, work })
+  }
+
+  private async planCorrection(
+    current: CompetitionMetaRow, state: CompetitionServerState, schedule: ScheduledMatchMaterialization,
+    work: ReviewWork, preview: ReviewPreview, scope: ReviewScope,
+  ): Promise<CompetitionRoomResult<true>> {
+    const { stageId, matchId, action, reason, completed } = preview
+    const { trustedTimeMs, competitionId, callerUserId } = scope
+    if (action.type !== 'correct') throw new Error('invalid correction')
+    const oldStages = reviewStages(work.prior)
+    const index = oldStages.findIndex(stage => isJsonObject(stage.config) && stage.config.stageId === stageId)
+    const source = oldStages[index]!
+    const before = reviewStage(source)
+    const target = before.pairs.find(pair => pair.matchId === matchId)!
+    const future = before.pairs.filter(pair => pair.roundNumber > target.roundNumber)
+    const closed = roomFailure('eventClosed', 'correction would reopen a completed event')
+    const result = action.replacement
+    const invalid = roomFailure('invalidReviewResult', 'invalid result for match')
+    if (result.type !== 'draw' && (!schedule.teams.includes(result.winnerId) || !schedule.teams.includes(result.loserId))) return invalid
+    if (result.type === 'win' && (result.winnerGames <= result.loserGames
+      || (schedule.format.type === 'fixedGames' ? result.winnerGames + result.loserGames > schedule.format.value
+        : result.winnerGames !== schedule.format.value))) return invalid
+    if (result.type === 'draw' && (result.firstGames !== result.secondGames
+      || schedule.format.type !== 'fixedGames' || result.firstGames + result.secondGames > schedule.format.value)) return invalid
+    if (isJsonObject(source.config) && source.config.format !== 'roundRobin' && future.some(pair => pair.started)) {
+      if (completed) return closed
+      // 核心拒絕改排已進行的輪次；只記錄受影響的交手，不能虛構改排成功。
+      preview.impacts.push({ before: { ...before, pairs: future }, after: null })
+      preview.needsDecision = true
+      return roomSuccess(true)
+    }
+    const response = await this.engine({
+      serverActor: actorFor('referee', callerUserId), trustedTimeMs,
+      operation: { type: 'tournamentCorrectResult', stageId, matchId, replacement: action.replacement, reason },
+      serverState: { registration: null, clock: null, matches: {}, tournament: structuredClone(work.prior) },
+    })
+    if (!response.ok) return roomFailure('invalidReviewResult', 'invalid result for match')
+    if (validateTournamentCorrectionUpdate(response, work.prior, schedule, action.replacement, 'tournamentCorrectResult')
+      || !response.serverState.tournament) return roomFailure('engineProtocolError', 'invalid correction')
+    work.tournament = response.serverState.tournament
+    const stages = reviewStages(work.tournament)
+    const after = reviewStage(stages[index]!)
+    const newFuture = after.pairs.filter(pair => pair.roundNumber > target.roundNumber)
+    if (!sameJson(future, newFuture)) {
+      preview.impacts.push({ before: { ...before, pairs: future }, after: { ...after, pairs: newFuture } })
+    }
+    const changed = new Set([stageId])
+    for (let i = index + 1; i < stages.length; i++) {
+      const previous = oldStages[i]!
+      const original = reviewStage(previous)
+      const transition = this.automaticStageTransition(competitionId, original.stageId)
+      if (!transition?.template_json || !transition.qualification_json || transition.status !== 'completed') {
+        return roomFailure('invalidTournamentCheckpoint', 'missing qualification history')
+      }
+      const template: QualifiedStageTemplate = JSON.parse(transition.template_json)
+      if (!template.sourceSlots.some(slot => changed.has(slot.sourceStageId))) continue
+      const prior = JSON.parse(transition.qualification_json)
+      if (!this.isResolvedQualification(prior, template.sourceSlots)) return roomFailure('invalidTournamentCheckpoint', 'invalid prior qualification')
+      original.sources = prior.sourceMappings as unknown as StageQualificationMapping[]
+      const prefix = { ...state, tournament: { ...work.tournament, stages: stages.slice(0, i) } }
+      const created = await this.engine({
+        serverActor: actorFor('organizer', current.organizer_user_id), trustedTimeMs,
+        operation: { type: 'tournamentCreateQualifiedStage', template }, serverState: structuredClone(prefix),
+      })
+      if (!created.ok) {
+        if (completed) return closed
+        preview.impacts.push({ before: original, after: null })
+        preview.needsDecision = true
+        changed.add(original.stageId)
+        continue
+      }
+      if (!this.isValidQualifiedStageCreate(created, prefix, template, competitionId)
+        || !created.serverState.tournament || !isJsonObject(created.public) || !isJsonObject(created.public.qualification)) {
+        return roomFailure('engineProtocolError', 'invalid stage qualification')
+      }
+      if (sameJson(prior, created.public.qualification)) continue
+      const next = reviewStages(created.serverState.tournament).at(-1)!
+      versionQualifiedStage(previous, next)
+      const replacement = reviewStage(next)
+      replacement.sources = created.public.qualification.sourceMappings as unknown as StageQualificationMapping[]
+      if (replacement.stageId !== original.stageId) return roomFailure('invalidTournamentCheckpoint', 'wrong stage')
+      preview.impacts.push({ before: original, after: replacement })
+      changed.add(original.stageId)
+      stages[i] = next
+      work.qualifications[original.stageId] = created.public.qualification
+    }
+    for (const impact of preview.impacts) {
+      if (completed) return closed
+      if (impact.before.pairs.some(pair => pair.started)) preview.needsDecision = true
+      for (const number of new Set(impact.before.pairs.map(pair => pair.roundNumber))) {
+        const publication = this.currentRoundPublication(impact.before.stageId, number)
+        if (!publication) continue
+        const manifest = parseRoundManifest(publication, competitionId)
+        if (!manifest.rooms.every(room => impact.before.pairs.some(pair =>
+          pair.roundNumber === number && pair.matchId === room.matchId))) {
+          return roomFailure('invalidRoundPublication', 'publication does not match the affected round')
+        }
+        work.publications.push(publication)
+      }
+    }
+    const candidate = { ...state, tournament: work.tournament }
+    if (completed && !(await this.assessTournament(candidate, current))?.ready) return closed
+    if (!preview.needsDecision) {
+      const view = await this.engine({ serverActor: actorFor('organizer', current.organizer_user_id),
+        trustedTimeMs, operation: { type: 'tournamentView' }, serverState: structuredClone(candidate) })
+      if (!view.ok || !isValidRoundTournamentView(view, candidate, competitionId)) {
+        return roomFailure('engineProtocolError', 'invalid revised tournament')
+      }
+    }
+    return roomSuccess(true)
+  }
+
+  async applyReview(scope: ReviewScope, command: ReviewCommand): Promise<CompetitionRoomResult<ReviewRecord>> {
+    if (!validScope(scope) || !validReview(command, true)) return roomFailure('invalidRequest', 'invalid review')
+    const identity = structuredClone(scope)
+    const { commandId, previewId, ...input } = structuredClone(command)
+    const { callerUserId, competitionId, trustedTimeMs } = identity
+    const fingerprint = await semanticFingerprint({ callerUserId, competitionId, commandId, previewId, input })
+    const result = await this.serialized(async (): Promise<CompetitionRoomResult<ReviewRecord>> => {
+      const actor = this.acl(callerUserId)
+      const authority = this.meta()
+      if (!actor || !authority || authority.competition_id !== competitionId || !this.canReferee(authority, actor)) {
+        return roomFailure('forbidden', 'referee required')
+      }
+      const receipt = this.commandReceipt(commandId)
+      if (receipt) {
+        if (receipt.receipt_kind !== 'review' || receipt.fingerprint !== fingerprint) {
+          return roomFailure('commandIdConflict', 'different review')
+        }
+        return roomSuccess(this.reviewRecord(commandId))
+      }
+      const plan = await this.planReview(identity, input)
+      if (!plan.ok) return plan
+      const { preview, work } = plan.value
+      if (previewId !== preview.previewId) return roomFailure('revisionConflict', 'preview expired')
+      const record: ReviewRecord = { ...preview, actorUserId: callerUserId, trustedTimeMs, commandId,
+        status: preview.needsDecision ? 'needsDecision' : 'pending', replacementGameId: null }
+      const current = this.meta()!
+      const row = this.match(record.matchId)!
+      const rematch = preview.game ? await this.prepareRematch(current, row, record, fingerprint) : null
+      const wait = !preview.needsDecision && work.publications.length > 0
+      if (wait || rematch) await this.scheduleSharedAlarm(undefined, [Date.now() + 2000])
+      this.storage.transactionSync(() => {
+        if (rematch) rematch.commit()
+        if (!preview.needsDecision && !wait && !rematch) this.applyCorrection(work, record)
+        if (wait) {
+          for (const header of work.publications) this.storage.sql.exec(
+            "UPDATE competition_round_publication SET status = 'quiescing' WHERE round_generation_id = ?",
+            header.round_generation_id,
+          )
+        }
+        this.storage.sql.exec(`INSERT INTO competition_reviews
+          (command_id, match_id, record_json, work_json, phase, archived_game_json) VALUES (?, ?, ?, ?, ?, ?)`,
+          commandId, record.matchId, JSON.stringify(record), wait ? JSON.stringify(work) : null,
+          wait ? 'hold' : 'done', rematch ? JSON.stringify({ row, link: rematch.original }) : null)
+        this.insertCommandReceipt(commandId, 'review', fingerprint, roomSuccess(record), record.matchId)
+        this.insertAudit({ actorUserId: callerUserId, role: this.acl(callerUserId)!.role, matchId: record.matchId,
+          operationType: rematch ? 'rematch' : 'tournamentCorrectResult', commandId,
+          revision: this.meta()!.revision, outcomeCode: record.status, trustedTimeMs, reason: record.reason })
+      })
+      return roomSuccess(record)
+    })
+    if (!result.ok) return result
+    if (result.value.status === 'pending') await this.deliverReview()
+    if (result.value.replacementGameId) await this.pumpGameProvisionDeliveries({ remaining: 1 })
+    if (result.value.status === 'applied' && !result.value.completed) await this.kickAutomaticRoundAdvance()
+    return this.serialized(async () => roomSuccess(this.reviewRecord(commandId)))
+  }
+
+  private applyCorrection(work: ReviewWork, record: ReviewRecord): void {
+    const current = this.meta()!
+    const state = parseServerState(current.server_state_json)
+    if (!sameJson(state.tournament, work.prior) || this.match(record.matchId)?.revision !== work.matchRevision) {
+      throw new Error('review authority changed')
+    }
+    const time = Math.max(current.updated_trusted_time_ms, record.trustedTimeMs)
+    state.tournament = work.tournament
+    for (const header of work.publications) {
+      const generation = header.round_generation_id
+      this.storage.sql.exec("UPDATE competition_round_publication SET status = 'retired' WHERE round_generation_id = ?", generation)
+      this.storage.sql.exec("DELETE FROM competition_no_show_outbox WHERE round_generation_id = ? AND status = 'pending'", generation)
+      this.storage.sql.exec("DELETE FROM competition_round_release_outbox WHERE round_generation_id = ? AND status = 'pending'", generation)
+      this.storage.sql.exec("UPDATE competition_round_room_ledger SET status = 'revoked', claim_id = NULL WHERE round_generation_id = ?", generation)
+      const newPairs = record.impacts.find(item => item.before.stageId === header.stage_id)?.after?.pairs
+      if (newPairs?.some(pair => pair.roundNumber === header.round_number)) {
+        this.storage.sql.exec('INSERT INTO competition_reannouncement VALUES (?, ?, ?)',
+          header.stage_id, header.round_number, header.round_start_ms)
+      }
+    }
+    for (const [stageId, qualification] of Object.entries(work.qualifications)) {
+      this.storage.sql.exec(`UPDATE competition_automatic_stage_transition SET qualification_json = ?,
+        qualification_confirmed_trusted_time_ms = ? WHERE stage_id = ?`, JSON.stringify(qualification), time, stageId)
+    }
+    this.storage.sql.exec(`UPDATE competition_matches SET revision = revision + 1, last_trusted_time_ms = ?,
+      tournament_result_confirmed_at_ms = ? WHERE match_id = ?`, time, time, record.matchId)
+    this.storage.sql.exec(`UPDATE competition_meta SET server_state_json = ?, public_projection_json = ?,
+      revision = revision + 1, updated_trusted_time_ms = ? WHERE singleton = 1`, JSON.stringify(state),
+      JSON.stringify({ ok: true, operation: 'tournamentView', public: work.tournament }), time)
+    record.status = 'applied'
+  }
+
+  private reviewDelivery?: Promise<void>
+
+  // 外部 RPC 絕不占用 parent tail。相位持久化後才能撤銷，斷線後重送相同命令。
+  private async deliverReview(): Promise<void> {
+    if (this.reviewDelivery) return this.reviewDelivery
+    this.reviewDelivery = this.pumpReview().catch(() => {
+      console.warn('CompetitionRoom retained review for retry')
+    }).finally(() => { this.reviewDelivery = undefined })
+    return this.reviewDelivery
+  }
+
+  private async pumpReview(): Promise<void> {
+    const namespace = this.roomEnv.GAME_ROOM
+    if (!namespace) return
+    for (let pass = 0; pass < 3; pass++) {
+      const pending = this.pendingReview()
+      if (!pending?.work_json) return
+      const work: ReviewWork = JSON.parse(pending.work_json)
+      const record: ReviewRecord = JSON.parse(pending.record_json)
+      const phase = pending.phase
+      const current = this.meta()!
+      let conflict = false
+      for (const header of work.publications) {
+        if (phase !== 'revoke' && header.release_decision_id === null) continue
+        const manifest = parseRoundManifest(header, current.competition_id)
+        for (const room of manifest.rooms) {
+          const stub = namespace.get(namespace.idFromName(room.gameId))
+          const request = { bindingRef: room.bindingRef, commandId: `review:${record.previewId}:${record.commandId}` }
+          const ack = phase === 'revoke'
+            ? await stub.revokeCompetitionGame?.(request)
+            : await stub.holdCompetitionGame?.(request, phase === 'release')
+          if (phase !== 'release' && (ack === 'started' || ack === 'decided')) {
+            // 子房先提交而父房尚未收到 FIFO 時，仍要等開始證據及暫停回執才能結案。
+            const pair = record.impacts.flatMap(impact => impact.before.pairs).find(item => item.matchId === room.matchId)
+            if (pair && ack === 'started') pair.started = true
+            conflict = true
+            break
+          }
+          if (ack !== (phase === 'revoke' ? 'revoked' : phase === 'hold' ? 'held' : 'released')) return
+        }
+        if (conflict) break
+      }
+      const committed = await this.serialized(async () => this.storage.transactionSync(() => {
+        if (!sameJson(pending, this.pendingReview())) return false
+        if (phase === 'hold') {
+          const changed = !sameJson(parseServerState(this.meta()!.server_state_json).tournament, work.prior)
+          this.storage.sql.exec('UPDATE competition_reviews SET phase = ?, record_json = ? WHERE command_id = ?',
+            conflict || changed ? 'release' : 'revoke', JSON.stringify(record), record.commandId)
+          return true
+        }
+        if (phase === 'revoke' && conflict) {
+          this.storage.sql.exec("UPDATE competition_reviews SET phase = 'release', record_json = ? WHERE command_id = ?",
+            JSON.stringify(record), record.commandId)
+          return true
+        }
+        if (phase === 'release') {
+          for (const header of work.publications) {
+            this.storage.sql.exec('UPDATE competition_round_publication SET status = ?, requires_referee = ? WHERE round_generation_id = ?',
+              header.status, header.requires_referee, header.round_generation_id)
+          }
+          record.needsDecision = true
+          record.status = 'needsDecision'
+        } else this.applyCorrection(work, record)
+        this.storage.sql.exec("UPDATE competition_reviews SET phase = 'done', work_json = NULL, record_json = ? WHERE command_id = ?",
+          JSON.stringify(record), record.commandId)
+        this.storage.sql.exec('UPDATE competition_audit SET outcome_code = ? WHERE command_id = ?', record.status, record.commandId)
+        return true
+      }))
+      if (committed !== true) return
+    }
+  }
+
+  private async prepareRematch(
+    current: CompetitionMetaRow, row: MatchRow, record: ReviewRecord, fingerprint: string,
+  ): Promise<{ original: GameProvisionRow; commit: () => void }> {
+    const { matchId, commandId, trustedTimeMs } = record
+    const { gameNumber, gameId: original } = record.game!
+    const link = this.gameProvision(matchId, gameNumber) ?? await this.confirmedRoundParticipantLink(matchId, gameNumber)
+    if (!link || link.game_id !== original || link.status !== 'provisioned') throw new Error('missing original game')
+    const binding = parseStoredCompetitionGameBinding(link.binding_json)
+    const state = parseServerState(current.server_state_json)
+    const schedule = findScheduledMatch(state.tournament, matchId)!
+    const checkpoint = parseJsonObject(row.match_checkpoint_json, 'match')
+    let matchProjection = row.match_projection_json
+    if (await this.submittedReplaySlot(row)) {
+      if (!Array.isArray(checkpoint.history)) throw new Error('invalid history')
+      checkpoint.history.pop()
+      const view = await this.engine({ serverActor: actorFor('organizer', current.organizer_user_id),
+        operation: { type: 'matchView', matchId }, trustedTimeMs,
+        serverState: { registration: null, clock: null, tournament: null, matches: { [matchId]: checkpoint } } })
+      if (!view.ok || view.operation !== 'matchView' || !sameJson(view.serverState.matches?.[matchId], checkpoint)) {
+        throw new Error('invalid game prefix')
+      }
+      matchProjection = JSON.stringify(stripPrivate(publicProjection(view, 'organizer')))
+      state.matches = { ...state.matches, [matchId]: checkpoint }
+    }
+    const intent = deriveProvisionIntent({ ...row, match_checkpoint_json: JSON.stringify(checkpoint),
+      match_projection_json: matchProjection }, state, binding.firstPlayer, binding.turnOrder)
+    if (!intent.ok || intent.value.gameNumber !== gameNumber || !sameJson(intent.value.nextGame, JSON.parse(link.next_game_json))) {
+      throw new Error('rematch would change the original slot')
+    }
+    const operation: CompetitionRoomMatchOperation = {
+      type: 'clockCreate', matchId, teams: schedule.teams, config: schedule.clockConfig,
+    }
+    const clock = await this.engine({ serverActor: actorFor('organizer', current.organizer_user_id),
+      operation: engineOperation(operation), trustedTimeMs, serverState: {
+        registration: null, clock: null, tournament: null, matches: { [matchId]: checkpoint },
+      } })
+    if (!clock.ok || clock.operation !== 'clockCreate' || !clock.serverState.clock
+      || validateScopedEngineState(clock.serverState, matchId, checkpoint, null, operation)
+      || !isValidClockCheckpoint(clock.serverState.clock, schedule.teams)
+      || !sameJson(clock.serverState.clock.config, schedule.clockConfig)
+      || !Array.isArray(clock.serverState.clock.teams) || !clock.serverState.clock.teams.every(team =>
+        isJsonObject(team) && team.mainTimeRemainingMs === schedule.clockConfig.mainTimeMs
+        && !team.enteredByoyomi && team.byoyomiEntrySequence === null)) throw new Error('invalid rematch clock')
+    const projection = stripPrivate(publicProjection(clock, 'organizer'))
+    binding.expectedMatchRevision = row.revision + 1
+    binding.roundRef.roundGenerationId = `rematch-${record.previewId}`
+    binding.deckSeed = crypto.randomUUID()
+    const gameId = 'competition-game-' + await semanticFingerprint({
+      kind: 'round-initial-game', roundRef: binding.roundRef, matchId, gameNumber,
+    })
+    record.replacementGameId = gameId
+    record.status = 'applied'
+    const commit = () => {
+      this.storage.sql.exec(`UPDATE competition_matches SET revision = revision + 1, last_trusted_time_ms = ?,
+        match_checkpoint_json = ?, match_projection_json = ?, clock_checkpoint_json = ?, clock_projection_json = ?
+        WHERE match_id = ?`, trustedTimeMs, JSON.stringify(checkpoint), matchProjection,
+        JSON.stringify(clock.serverState.clock), JSON.stringify(projection), matchId)
+      this.storage.sql.exec('DELETE FROM competition_game_provision WHERE match_id = ? AND game_number = ?', matchId, gameNumber)
+      this.insertScheduledGameProvisionLinkage({ matchId, gameNumber, gameId, binding, matchRevision: row.revision + 1,
+        nextGame: JSON.parse(link.next_game_json), commandId, fingerprint, trustedTimeMs })
+      this.storage.sql.exec(`UPDATE competition_meta SET revision = revision + 1, updated_trusted_time_ms = ?,
+        server_state_json = ? WHERE singleton = 1`, trustedTimeMs, JSON.stringify(state))
+    }
+    return { original: link, commit }
+  }
+
+  async retainSchedule(scope: ReviewScope, commandId: string): Promise<CompetitionRoomResult<ReviewRecord>> {
+    if (!validScope(scope) || !nonEmpty(commandId)) return roomFailure('invalidRequest', 'invalid decision')
+    const result = await this.serialized(async () => {
+      const current = this.meta()
+      const caller = this.acl(scope.callerUserId)
+      if (!current || current.competition_id !== scope.competitionId || !caller || !this.canReferee(current, caller)) {
+        return roomFailure('forbidden', 'referee required')
+      }
+      if (this.commandReceipt(commandId)?.receipt_kind !== 'review') return roomFailure('invalidRequest', 'unknown review')
+      const record = this.reviewRecord(commandId)
+      if (record.status === 'retained') return roomSuccess(record)
+      if (record.status !== 'needsDecision') return roomFailure('revisionConflict', 'review no longer pending')
+      const source = this.match(record.matchId)!
+      if (validateClockReferee(caller.user_id, parseJsonObject(source.match_checkpoint_json, 'match'), this.activeReferees())
+        || await this.validateRefereeOwnMatch(current, source, caller, scope.trustedTimeMs)) return roomFailure('forbidden', 'conflict')
+      const state = parseServerState(current.server_state_json)
+      if (!state.tournament || scope.trustedTimeMs < Math.max(current.updated_trusted_time_ms, record.trustedTimeMs)) {
+        return roomFailure('trustedTimeRegression', 'invalid decision time')
+      }
+      const started = new Set(reviewStages(state.tournament).flatMap(stage =>
+        reviewStage(stage).pairs.filter(pair => pair.started).map(pair => pair.matchId)))
+      for (const pair of record.impacts.flatMap(item => item.before.pairs)) {
+        if (!started.has(pair.matchId)) {
+          if (pair.started) return roomFailure('pauseRequired', 'await start evidence')
+          continue
+        }
+        const row = this.match(pair.matchId)
+        if (!row || row.tournament_result_confirmed_at_ms !== null) continue
+        if (await this.validateRefereeOwnMatch(current, row, caller, scope.trustedTimeMs)) {
+          return roomFailure('forbidden', 'affected match conflict')
+        }
+        const number = currentControllableGameNumber(row, state)
+        if (!number) continue
+        const link = this.gameProvision(pair.matchId, number) ?? await this.confirmedRoundParticipantLink(pair.matchId, number)
+        if (!link || !this.pauseConfirmed(row, { gameId: link.game_id, gameNumber: number })) {
+          return roomFailure('pauseRequired', 'pause all affected games')
+        }
+      }
+      record.status = 'retained'
+      this.storage.transactionSync(() => {
+        this.storage.sql.exec('UPDATE competition_reviews SET record_json = ? WHERE command_id = ?', JSON.stringify(record), commandId)
+        this.storage.sql.exec('UPDATE competition_meta SET revision = revision + 1, updated_trusted_time_ms = ? WHERE singleton = 1',
+          scope.trustedTimeMs)
+        this.insertAudit({ actorUserId: caller.user_id, role: caller.role, matchId: record.matchId,
+          operationType: 'retainSchedule', commandId, revision: current.revision + 1, outcomeCode: 'success',
+          trustedTimeMs: scope.trustedTimeMs, reason: record.reason })
+      })
+      return roomSuccess(record)
+    })
+    if (result.ok) await this.kickAutomaticRoundAdvance()
+    return result
+  }
+
   private async readRefereeDeskInternal(
     request: CompetitionRoomReadRequest,
   ): Promise<CompetitionRoomResult<CompetitionRefereeDesk | null>> {
@@ -8722,6 +9353,7 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
     const row = this.match(matchId)
     if (!row) return roomFailure('matchNotFound', 'match unavailable')
     if (row.revision !== expectedMatchRevision) return roomFailure('matchRevisionConflict', 'match revision changed')
+    if (this.pendingReview() || this.hasOpenDispute(matchId)) return roomFailure('reviewPending', 'await decision')
     if (row.tournament_result_confirmed_at_ms !== null || this.forfeitReceipt(matchId)) {
       return roomFailure('matchClosed', 'match already decided')
     }
@@ -9212,6 +9844,54 @@ export class CompetitionRoom extends DurableObject<CompetitionRoomEnv> {
       record.reason ?? null,
     )
   }
+}
+
+function reviewStages(tournament: JsonObject): JsonObject[] {
+  if (!Array.isArray(tournament.stages) || !tournament.stages.every(isJsonObject)) throw new Error('invalid stages')
+  return tournament.stages
+}
+
+function reviewStage(stage: JsonObject): ReviewStage {
+  const config = stage.config
+  if (!isJsonObject(config) || !nonEmpty(config.stageId) || !Array.isArray(config.teams)
+    || !Array.isArray(stage.rounds)) throw new Error('invalid stage')
+  const seeds = config.teams.map(team => {
+    if (!isJsonObject(team) || !nonEmpty(team.teamId) || !safeNonNegativeInteger(team.seed)) throw new Error('invalid seed')
+    return { teamId: team.teamId, seed: team.seed }
+  })
+  const pairs = stage.rounds.flatMap(round => {
+    if (!isJsonObject(round) || !Array.isArray(round.matches)) throw new Error('invalid round')
+    return round.matches.flatMap(match => {
+      if (!isJsonObject(match) || !nonEmpty(match.matchId) || !safeNonNegativeInteger(match.roundNumber)
+        || !Array.isArray(match.participants) || !match.participants.every(nonEmpty)) throw new Error('invalid pair')
+      if (isCoreBye(match)) return []
+      return [{ matchId: match.matchId, roundNumber: match.roundNumber, teams: match.participants,
+        started: match.started === true || match.result !== null }]
+    })
+  })
+  return { stageId: config.stageId, seeds, pairs }
+}
+
+// 沿用核心的 generation 編號，避免遲到的舊局命令命中新版本。
+function versionQualifiedStage(previous: JsonObject, next: JsonObject): void {
+  const generation = Number(previous.scheduleGeneration) + 1
+  if (!safeNonNegativeInteger(generation) || !Array.isArray(previous.rounds)
+    || !Array.isArray(previous.supersededRounds) || !Array.isArray(next.rounds)) throw new Error('invalid generation')
+  next.scheduleGeneration = generation
+  // 新階段名單可能不同，舊隊伍不屬於新階段。原配對保存在改判紀錄及舊輪 manifest。
+  next.supersededRounds = []
+  for (const round of next.rounds) {
+    if (!isJsonObject(round) || !Array.isArray(round.matches)) throw new Error('invalid round')
+    for (const pair of round.matches) {
+      if (!isJsonObject(pair)) throw new Error('invalid pair')
+      pair.matchId = `${pair.stageId}-g${generation}-r${pair.roundNumber}-m${pair.sequence}`
+    }
+  }
+}
+
+function validScope(scope: ReviewScope): boolean {
+  return isExactCompetitionJson(scope) && isJsonObject(scope) && Object.keys(scope).length === 3
+    && nonEmpty(scope.competitionId) && nonEmpty(scope.callerUserId) && safeNonNegativeInteger(scope.trustedTimeMs)
 }
 
 function checkedRoundRetryTime(now: number, delay: number): number {

@@ -6512,3 +6512,54 @@ for (const preparing of [false, true]) {
     })
   })
 }
+
+test('P3-28 review hold wins a prepared GameStarted and a delayed hold cannot relock a retained room', async () => {
+  const fixture = await roundReleaseFixture()
+  await roundReleaseReady(fixture)
+  const { room, release, request, storage } = fixture
+  expect(await room.releaseCompetitionGame(release)).toBe(true)
+  const hold = { ...release, commandId: 'review:race' }
+  let unblock = () => {}
+  const reached = new Promise<void>(resolve => { rulesEngineStartGateEntered = resolve })
+  rulesEngineStartGate = new Promise<void>(resolve => { unblock = resolve })
+  const realNow = Date.now
+  try {
+    Date.now = () => request.binding.roundStartMs - 1000
+    const starting = room.startCompetitionGame(request).catch(() => null)
+    await reached
+    expect(await room.holdCompetitionGame(hold, false)).toBe('held')
+    unblock()
+    expect(await starting).toBeNull()
+    roundReleaseNoStart(storage)
+    expect(await room.holdCompetitionGame(hold, true)).toBe('released')
+    expect(await room.holdCompetitionGame(hold, false)).toBe('invalid')
+    await room.startCompetitionGame(request)
+    expect(await room.holdCompetitionGame({ ...hold, commandId: 'review:late' }, false)).toBe('started')
+    expect(await room.revokeCompetitionGame(hold)).toBe('started')
+    expect(storedRoomEvents(storage).filter(event => event.type === 'GameStarted')).toHaveLength(1)
+  } finally {
+    unblock()
+    rulesEngineStartGate = null
+    rulesEngineStartGateEntered = null
+    Date.now = realNow
+  }
+})
+
+test('P3-25 first game replacement ignores old T and sends a single new clock window', async () => {
+  const fixture = await roundReleaseFixture({
+    roundRef: { ...binding().roundRef, roundGenerationId: 'rematch-abcdef' }, expectedMatchRevision: 5,
+  })
+  await roundReleaseReady(fixture)
+  const { room, release, request, storage } = fixture
+  expect(await room.releaseCompetitionGame(release)).toBe(true)
+  const realNow = Date.now
+  try {
+    Date.now = () => request.binding.roundStartMs + 1
+    await room.startCompetitionGame(request)
+    expect(storage.values.get('competitionDeliveryQueue')).toMatchObject({
+      revisionCursor: 5, entries: [{ kind: 'competitionClockMutation', operation: { type: 'clockBeginAction' } }],
+    })
+    expect(storage.values.get('gameRecord')).toMatchObject({ firstPlayer: request.binding.firstPlayer })
+    expect(storage.values.has('competitionInitialStartEvidence')).toBe(false)
+  } finally { Date.now = realNow }
+})

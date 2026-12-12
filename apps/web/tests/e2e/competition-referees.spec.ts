@@ -15,6 +15,13 @@ test('發起人預設執法，指定其他帳號後交棒，撤銷最後一人�
     expect(response.ok(), await response.text()).toBe(true)
     const { competitionId } = await response.json()
     const path = '/competitions/' + encodeURIComponent(competitionId)
+    const reviewPath = '/api' + path + '/reviews'
+    const reviews = await page.request.get(reviewPath)
+    expect(reviews.ok(), await reviews.text()).toBe(true)
+    expect(await reviews.json()).toMatchObject({ competitionId, organizer: true, history: [], choices: [] })
+    const preview = { matchId: 'missing', stageId: 'missing', reason: '核對', action: { type: 'rematch' } }
+    expect((await other.request.post(reviewPath, { data: { preview } })).status()).toBe(403)
+    expect((await page.request.post(reviewPath, { data: { preview: { ...preview, callerUserId: user.id } } })).status()).toBe(400)
     const readDesk = async () => (await (await other.request.get('/api' + path + '/referees')).json()).desk
     await gotoAppRoute(page, path)
     const desk = page.getByRole('region', { name: '裁判席' })
@@ -23,6 +30,8 @@ test('發起人預設執法，指定其他帳號後交棒，撤銷最後一人�
     await desk.getByLabel('裁判使用者 ID').fill(user.id)
     await desk.getByRole('button', { name: '指定裁判' }).click()
     await expect(desk).toContainText('由指定裁判執法')
+    expect((await page.request.post(reviewPath, { data: { preview } })).status()).toBe(403)
+    expect((await other.request.post(reviewPath, { data: { preview } })).status()).toBe(404)
     expect(await readDesk()).toMatchObject({ competitionId, refereeIds: [user.id] })
     const referee = await other.newPage()
     await gotoAppRoute(referee, path)

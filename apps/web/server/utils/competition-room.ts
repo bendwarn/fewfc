@@ -1,3 +1,4 @@
+import type { ReviewScope, ReviewDesk, ReviewInput, ReviewPreview, ReviewCommand, ReviewRecord } from '../../shared/competition-review'
 import { createError, type H3Event } from 'h3'
 import type {
   CompetitionAnnouncement,
@@ -99,6 +100,9 @@ const ROOM_ERROR_STATUS: Record<string, number> = {
   trustedTimeRegression: 409,
   clockControlUnavailable: 409,
   pauseRequired: 409,
+  eventClosed: 409,
+  reviewPending: 409,
+  invalidReviewResult: 400,
   matchClosed: 409,
   commandIdConflict: 409,
   alreadyInitialized: 409,
@@ -145,6 +149,9 @@ const ROOM_ERROR_MESSAGE: Record<string, string> = {
   matchRevisionConflict: '交手狀態已更新，請重新讀取後再試。',
   trustedTimeRegression: '賽事時間狀態無法倒退。',
   pauseRequired: '請先暫停時計並等候遊戲房確認。',
+  eventClosed: '賽事已結束，不能新增比賽、變更後續配對或重賽。',
+  reviewPending: '正在確認舊房狀態，請稍後更新。',
+  invalidReviewResult: '判定不符合此交手的隊伍、局數或賽制。',
   matchClosed: '交手已結束，無法再次裁決。',
   clockControlUnavailable: '時計已到期或目前無法變更，請重新讀取交手狀態。',
   commandIdConflict: '命令識別碼已用於其他要求。',
@@ -199,6 +206,10 @@ export interface CompetitionRoomStub {
   ): Promise<CompetitionRoomResult<CompetitionRoomMatchExecuteValue>>
   read(request: CompetitionRoomReadRequest): Promise<CompetitionRoomResult<CompetitionRoomReadValue>>
   readMatch(request: CompetitionRoomMatchReadRequest): Promise<CompetitionRoomResult<CompetitionRoomMatchReadValue>>
+  readReviews(id: string, actor: string | null): Promise<CompetitionRoomResult<ReviewDesk>>
+  previewReview(scope: ReviewScope, input: ReviewInput): Promise<CompetitionRoomResult<ReviewPreview>>
+  applyReview(scope: ReviewScope, input: ReviewCommand): Promise<CompetitionRoomResult<ReviewRecord>>
+  retainSchedule(scope: ReviewScope, commandId: string): Promise<CompetitionRoomResult<ReviewRecord>>
   readRefereeDesk(request: CompetitionRoomReadRequest): Promise<CompetitionRoomResult<CompetitionRefereeDesk | null>>
   forfeitMatch(request: CompetitionForfeitRequest): Promise<CompetitionRoomResult<CompetitionForfeitValue>>
   grantReferee(request: CompetitionRoomRefereeRequest): Promise<CompetitionRoomResult<CompetitionRoomAclValue>>

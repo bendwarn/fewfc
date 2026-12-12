@@ -292,6 +292,11 @@ interface CompetitionGameNoShowSnapshot {
   decision: CompetitionGameNoShowDecision
 }
 
+function usesPublishedStart(binding: CompetitionGameBinding): boolean {
+  return binding.gameNumber === 1 && !binding.roundRef.roundGenerationId.startsWith('rematch-')
+}
+
+const reviewHoldKey = 'competitionReviewHold'
 const competitionAdmissionKey = 'competitionGameAdmission'
 const competitionInitialStartEvidenceKey = 'competitionInitialStartEvidence'
 const competitionNoShowDecisionKey = 'competitionNoShowDecision'
@@ -626,7 +631,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
           || !hasCompetitionReadyMetadataShape(metadata)
           || !competitionAdmissionMatchesBinding(admission, metadata, binding)
           || (admission.status !== 'released' && admission.status !== 'started')) return
-        const noticeAtMs = binding.gameNumber === 1
+        const noticeAtMs = usesPublishedStart(binding)
           ? competitionRoundReadyCutoffMs(binding.roundStartMs)
           : Date.now()
         if (noticeAtMs === null) return
@@ -777,7 +782,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     admission: CompetitionGameAdmission,
   ): Promise<boolean> {
     if (admission.status !== 'released' && admission.status !== 'started') return false
-    if (binding.gameNumber !== 1) return true
+    if (!usesPublishedStart(binding)) return true
     const noticeAtMs = competitionRoundReadyCutoffMs(binding.roundStartMs)
     if (noticeAtMs === null || Date.now() < noticeAtMs) return false
     const namespace = this.env.COMPETITION_ROOM
@@ -806,6 +811,38 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       && publication.roundStartMs === binding.roundStartMs
       && stableDeliveryFingerprint(publication.roundRef) === stableDeliveryFingerprint(binding.roundRef)
       && room !== undefined && room.ackConfirmedAtMs !== null && room.ackConfirmedAtMs <= noticeAtMs
+  }
+
+  // 整輪先取得所有房的開局互斥權才可撤銷。已解除的命令即使亂序遲到也不能再鎖房。
+  async holdCompetitionGame(request: CompetitionGameAdmissionRequest, release: boolean): Promise<string> {
+    if (!isCompetitionGameAdmissionRequestShape(request) || typeof release !== 'boolean') return 'invalid'
+    const { bindingRef, commandId } = structuredClone(request)
+    return await this.serialized(async () => this.ctx.storage.transaction(async tx => {
+      const current = await tx.list<unknown>()
+      const admission = current.get(competitionAdmissionKey)
+      if (!isCompetitionGameAdmission(admission)
+        || !sameCompetitionBindingRef(bindingRef, admission.bindingRef)) return 'invalid'
+      const key = `competitionReviewReleased:${commandId}`
+      const hold = current.get(reviewHoldKey)
+      if (release) {
+        await tx.put({ [key]: true, ...(hold === commandId ? { [reviewHoldKey]: null } : {}) })
+        return 'released'
+      }
+      if (current.has(key) || (hold && hold !== commandId)) return 'invalid'
+      const binding = current.get('competitionBinding')
+      const metadata = current.get('metadata')
+      if (!competitionBindingIsValid(binding) || !isCompetitionSnapshotData(metadata)
+        || !hasCompetitionReadyMetadataShape(metadata) || !this.competitionMembersMatchBinding(metadata, binding)
+        || !competitionAdmissionMatchesBinding(admission, metadata, binding)) return 'invalid'
+      if (admission.status === 'started') {
+        return this.hasDurableCompetitionStart(current, metadata, binding, admission) ? 'started' : 'invalid'
+      }
+      if (admission.status === 'noShow') return 'decided'
+      if (admission.status === 'revoked' || metadata.status !== 'Waiting' || current.has('gameRecord')
+        || !isPristineCompetitionWaitingQueue(current.get(this.competitionDeliveryQueueKey()), binding)) return 'invalid'
+      await tx.put({ [reviewHoldKey]: commandId })
+      return 'held'
+    }))
   }
 
   /** 撤銷與 start 共用同一 mutator／交易提交點；primitive ACK 不攜帶私密資料。 */
@@ -933,7 +970,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       const admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
       if (!competitionAdmissionMatchesBinding(admission, metadata, binding)
         || !['unreleased', 'released'].includes(admission.status)
-        || (binding.gameNumber === 1 && Date.now() >= binding.roundStartMs)
+        || (usesPublishedStart(binding) && Date.now() >= binding.roundStartMs)
         || metadata.status !== 'Waiting' || await this.ctx.storage.get('gameRecord')) {
         return { ok: false, code: 'alreadyStarted' }
       }
@@ -1024,7 +1061,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (metadata.status !== 'Waiting') {
         return { ok: false, code: 'roomNotWaiting' }
       }
-      if (binding.gameNumber === 1 && Date.now() >= binding.roundStartMs) {
+      if (usesPublishedStart(binding) && Date.now() >= binding.roundStartMs) {
         // T 已凍結為 ready 時，斷線者仍須重連並準備；noShow 判定不可逆。
         const decision = await this.adjudicateCompetitionNoShowInternal({
           bindingRef: admission.bindingRef,
@@ -1085,12 +1122,13 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       || !competitionAdmissionMatchesBinding(admission, metadata, binding)
       || !sameCompetitionBindingRef(admission.bindingRef, request.bindingRef)
       || request.bindingRef.gameId !== metadata.gameId
-      || request.bindingRef.matchId !== binding.matchId || binding.gameNumber !== 1
+      || request.bindingRef.matchId !== binding.matchId || !usesPublishedStart(binding)
       || request.bindingRef.roundStartMs !== binding.roundStartMs
       || request.commandId !== competitionGameNoShowCommandId(request.bindingRef)) {
       throw new Error('competition no-show binding is invalid')
     }
 
+    if (current.get(reviewHoldKey)) return { type: 'unavailable' }
     const stored = current.get(competitionNoShowDecisionKey)
     if (stored !== undefined) {
       if (!isCompetitionGameNoShowSnapshot(stored)
@@ -1177,7 +1215,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       || !competitionGameBindingEquals(storedBinding, request.binding)) {
       throw new CompetitionGameBindingError('competitionBindingConflict')
     }
-    if (storedBinding.gameNumber === 1 && Date.now() >= storedBinding.roundStartMs) {
+    if (usesPublishedStart(storedBinding) && Date.now() >= storedBinding.roundStartMs) {
       await this.adjudicateCompetitionNoShowInternal({
         bindingRef: admission.bindingRef,
         commandId: competitionGameNoShowCommandId(admission.bindingRef),
@@ -1225,7 +1263,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       || !competitionGameBindingEquals(storedBinding, preparation.request.binding)) {
       throw new CompetitionGameBindingError('competitionBindingConflict')
     }
-    if (storedBinding.gameNumber === 1 && Date.now() >= storedBinding.roundStartMs) {
+    if (usesPublishedStart(storedBinding) && Date.now() >= storedBinding.roundStartMs) {
       await this.adjudicateCompetitionNoShowInternal({
         bindingRef: admission.bindingRef,
         commandId: competitionGameNoShowCommandId(admission.bindingRef),
@@ -1275,7 +1313,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     let startEntries: CompetitionDeliveryEntry[]
     let initialWindow: CompetitionGameInitialStartEvidence['initialWindow'] | undefined
     let initialStartIdentityPrefix: string | undefined
-    if (storedBinding.gameNumber === 1) {
+    if (usesPublishedStart(storedBinding)) {
       if (admission.releaseCommandId === null) throw new CompetitionGameBindingError('competitionGameNotReady')
       initialWindow = startClockOperation.type === 'clockBeginPreparation'
         ? { type: 'preparation' as const }
@@ -1295,7 +1333,9 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       )
       startEntries = []
     } else {
-      const startOperations: CompetitionClockOperation[] = [{
+      // 重賽的完整新時計已由交手房原子建立，不能再套用淘汰和局的沿用時間。
+      const startOperations: CompetitionClockOperation[] = storedBinding.roundRef.roundGenerationId.startsWith('rematch-')
+        ? [startClockOperation] : [{
         type: 'clockNewGame',
         matchId: storedBinding.matchId,
         time: storedBinding.startKind.type === 'ordinaryNewGame' ? 'reset' : 'carryForward',
@@ -1320,7 +1360,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         || currentAdmission.version !== preparation.admission.version
         || !sameCompetitionBindingRef(currentAdmission.bindingRef, preparation.admission.bindingRef)
         || !this.competitionStartAdmitted(currentMetadata, currentBinding, currentAdmission, Date.now())
-        || current.has('gameRecord') || currentMetadata.gameInstanceId !== undefined
+        || current.get(reviewHoldKey) || current.has('gameRecord') || currentMetadata.gameInstanceId !== undefined
         || stableDeliveryFingerprint(current.get('competitionTestStartingHands') ?? null)
           !== stableDeliveryFingerprint(preparation.testHands)
         || current.get('nextSequence') !== sequence
@@ -1331,7 +1371,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (!storage.setAlarm) throw new Error('competition delivery storage does not support alarms')
 
       // 首局的 S 必須晚於序號／identity 準備及交易內完整 late snapshot／CAS。
-      const startedAtMs = storedBinding.gameNumber === 1 ? Date.now() : trustedTimeMs
+      const startedAtMs = usesPublishedStart(storedBinding) ? Date.now() : trustedTimeMs
       const now = new Date(startedAtMs).toISOString()
       const event: StoredGameEvent = {
         sequence,
@@ -1346,7 +1386,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         updatedAt: now,
       }
       let initialStartEvidence: CompetitionGameInitialStartEvidence | undefined
-      if (storedBinding.gameNumber === 1) {
+      if (usesPublishedStart(storedBinding)) {
         if (!initialWindow || !initialStartIdentityPrefix) {
           throw new CompetitionGameBindingError('competitionGameNotReady')
         }
@@ -1724,7 +1764,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         }, 409)
       }
     }
-    if (competitionBinding?.gameNumber === 1) {
+    if (competitionBinding && usesPublishedStart(competitionBinding)) {
       let metadata: GameRoomMetadata | undefined
       let admission: unknown
       let preserveExistingFailure = false
@@ -2060,7 +2100,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         return this.json({ error: 'room has already started' }, 409)
       }
 
-      if (competition.gameNumber === 1 && Date.now() >= competition.roundStartMs) {
+      if (usesPublishedStart(competition) && Date.now() >= competition.roundStartMs) {
         const admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
         if (!competitionAdmissionMatchesBinding(admission, metadata, competition)) {
           return this.json({ error: '競賽房間狀態無法驗證。', code: 'invalidCompetitionRoom' }, 409)
@@ -3377,7 +3417,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (metadata?.status === 'Waiting') {
         let admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
         const queue = await this.ctx.storage.get<unknown>(this.competitionDeliveryQueueKey())
-        if (binding.gameNumber === 1 && isCompetitionGameAdmission(admission) && admission.status === 'released'
+        if (usesPublishedStart(binding) && isCompetitionGameAdmission(admission) && admission.status === 'released'
           && Date.now() >= binding.roundStartMs) {
           await this.adjudicateCompetitionNoShowInternal({
             bindingRef: admission.bindingRef,
@@ -3441,7 +3481,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       let admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
       if (!competitionAdmissionMatchesBinding(admission, metadata, competition)
         || admission.status === 'revoked') return this.competitionMutationRejected()
-      if (competition.gameNumber === 1 && metadata.status === 'Waiting' && admission.status === 'released'
+      if (usesPublishedStart(competition) && metadata.status === 'Waiting' && admission.status === 'released'
         && Date.now() >= competition.roundStartMs) {
         await this.adjudicateCompetitionNoShowInternal({
           bindingRef: admission.bindingRef,
@@ -3565,7 +3605,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
 
     if (competition && updatedMetadata.status === 'Waiting') {
       const disconnectedAtMs = Date.now()
-      if (competition.gameNumber === 1 && disconnectedAtMs > competition.roundStartMs) {
+      if (usesPublishedStart(competition) && disconnectedAtMs > competition.roundStartMs) {
         const admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
         if (competitionAdmissionMatchesBinding(admission, metadata, competition)
           && admission.status === 'released') {
@@ -3579,7 +3619,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       await this.persistCompetitionWaitingMetadata(updatedMetadata, competition, unreadyEvent, {
         allowNoShow: true,
       })
-      if (competition.gameNumber === 1 && disconnectedAtMs === competition.roundStartMs) {
+      if (usesPublishedStart(competition) && disconnectedAtMs === competition.roundStartMs) {
         const admission = await this.ctx.storage.get<unknown>(competitionAdmissionKey)
         if (competitionAdmissionMatchesBinding(admission, updatedMetadata, competition)
           && admission.status === 'released') {
@@ -4062,7 +4102,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
       if (!entry) return
       if ((entry.kind === 'competitionInitialGameStarted'
         && !this.competitionInitialEntryMatchesStart(await storage.list<unknown>(), binding, entry))
-        || (binding.gameNumber === 1 && entry.kind !== 'competitionInitialGameStarted'
+        || (usesPublishedStart(binding) && entry.kind !== 'competitionInitialGameStarted'
           && queue.revisionCursor <= binding.expectedMatchRevision)) {
         await this.rescheduleCompetitionDelivery(queue, 'invalid persisted initial start evidence')
         return
@@ -4370,7 +4410,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const admission = current.get(competitionAdmissionKey)
     const evidence = current.get(competitionInitialStartEvidenceKey)
     const storedBinding = current.get('competitionBinding')
-    if (binding.gameNumber !== 1 || !competitionBindingIsValid(storedBinding)
+    if (!usesPublishedStart(binding) || !competitionBindingIsValid(storedBinding)
       || !competitionGameBindingEquals(storedBinding, binding)
       || !isCompetitionSnapshotData(metadata) || !hasCompetitionReadyMetadataShape(metadata)
       || !competitionAdmissionMatchesBinding(admission, metadata, binding)
@@ -4412,7 +4452,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     if (competitionBindingIsValid(binding) && hasCompetitionReadyMetadataShape(metadata)
       && competitionAdmissionMatchesBinding(admission, metadata, binding)
       && (admission.status === 'released' || admission.status === 'started')) {
-      const noticeAtMs = binding.gameNumber === 1
+      const noticeAtMs = usesPublishedStart(binding)
         ? competitionRoundReadyCutoffMs(binding.roundStartMs)
         : now
       if (metadata.status !== 'Dissolved' && noticeAtMs !== null
@@ -4423,7 +4463,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
         if (this.competitionStartAdmitted(metadata, binding, admission, now)) {
           candidates.push(admission.startRetryAtMs ?? now)
         }
-        if (binding.gameNumber === 1 && now < binding.roundStartMs) {
+        if (usesPublishedStart(binding) && now < binding.roundStartMs) {
           // 即使開局重試排在 T 後，也要先在 T 固定一次房間報到快照。
           candidates.push(binding.roundStartMs)
         }
@@ -4649,7 +4689,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
     const admissionBeforeRetry = await storage.get<unknown>(competitionAdmissionKey)
     if (bindingBeforeRetry && competitionGameBindingEquals(bindingBeforeRetry, expectedBinding)
       && isCompetitionGameAdmission(admissionBeforeRetry)
-      && bindingBeforeRetry.gameNumber === 1 && admissionBeforeRetry.status === 'released'
+      && usesPublishedStart(bindingBeforeRetry) && admissionBeforeRetry.status === 'released'
       && Date.now() >= bindingBeforeRetry.roundStartMs) {
       await this.adjudicateCompetitionNoShowInternal({
         bindingRef: admissionBeforeRetry.bindingRef,
@@ -5359,7 +5399,7 @@ function competitionQueueMatchesBinding(
       && entry.matchId === binding.matchId
       && entry.callerUserId === binding.organizerUserId
       && (entry.kind !== 'competitionInitialGameStarted'
-        || (binding.gameNumber === 1 && entry.expectedMatchRevision === binding.expectedMatchRevision
+        || (usesPublishedStart(binding) && entry.expectedMatchRevision === binding.expectedMatchRevision
           && entry.evidence.bindingRef.gameNumber === binding.gameNumber
           && entry.evidence.bindingRef.matchId === binding.matchId
           && entry.evidence.bindingRef.roundStartMs === binding.roundStartMs

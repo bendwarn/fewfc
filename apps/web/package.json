@@ -26,6 +26,7 @@
     "generate": "nuxt generate --dotenv .env.production",
     "preview": "nuxt preview --dotenv .env.production",
     "postinstall": "nuxt prepare",
+    "test:review-matrix": "bun test worker/durable-objects/competition-room.test.ts worker/durable-objects/competition-game-room.test.ts -t 'P3-2[4-8]|FIFO|round-release child revoke' && bun run test:component tests/component/CompetitionReview",
     "test:unit": "bun test app shared worker scripts migrations",
     "test:e2e": "playwright test",
     "test:e2e:built": "FEWFC_E2E_PREBUILT=1 playwright test",

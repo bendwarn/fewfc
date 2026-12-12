@@ -26,3 +26,18 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     await expect(page.getByText('已判棄權，賽程已更新。')).toBeVisible()
   })
 }
+
+for (const width of [390, 1440]) {
+  test('交手複核能核對原資格、種子與配對 ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/iframe.html?id=' + encodeURIComponent('競賽-交手複核--cross-stage') + '&viewMode=story')
+    await page.getByLabel('選擇交手').selectOption({ index: 1 })
+    await page.locator('select').nth(2).selectOption({ index: 1 })
+    await page.getByLabel('裁判理由').fill('核對資格')
+    await page.getByRole('button', { name: '預覽影響' }).click()
+    await expect(page.getByText('決賽 · 資格與配對')).toBeVisible()
+    await expect(page.getByText(/初賽 第 1 名 → 種子 3/)).toHaveCount(2)
+    await expect(page.getByRole('button', { name: '確認執行' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+}

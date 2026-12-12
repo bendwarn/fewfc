@@ -3182,7 +3182,7 @@ test('schema migrations are versioned and private rows carry projection identity
   const versions = sql.database.query(
     'SELECT version FROM competition_schema_migrations ORDER BY version',
   ).all() as Array<{ version: number }>
-  expect(versions.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
+  expect(versions.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
   expect(sql.database.query('PRAGMA table_info(competition_completion)')
     .all().map((column: { name: string }) => column.name)).toEqual([
     'competition_id',
@@ -3348,7 +3348,7 @@ test('legacy unversioned tables migrate in place and preserve readable/idempoten
   const versions = sql.database.query(
     'SELECT version FROM competition_schema_migrations ORDER BY version',
   ).all() as Array<{ version: number }>
-  expect(versions.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
+  expect(versions.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
   const privateRow = sql.database.query(
     'SELECT payload_json, revision, operation_type FROM competition_private_projection WHERE user_id = ?',
   ).all('legacy-player') as Array<{ payload_json: string; revision: number; operation_type: string }>
@@ -5734,7 +5734,7 @@ test('v3 migration creates match rows and adds nullable audit identity', async (
   const read = await room.readMatch({ competitionId: 'competition-1', matchId: 'legacy-match', callerUserId: 'viewer' })
   expect(read.ok).toBe(true)
   const schema = sql.database.query('SELECT MAX(version) AS version FROM competition_schema_migrations').get() as { version: number }
-  expect(schema.version).toBe(18)
+  expect(schema.version).toBe(19)
   const columns = sql.database.query('PRAGMA table_info(competition_audit)').all() as Array<{ name: string }>
   expect(columns.some(column => column.name === 'match_id')).toBe(true)
   const rows = sql.database.query('SELECT match_id, revision FROM competition_matches').all() as Array<{ match_id: string; revision: number }>
@@ -20254,4 +20254,460 @@ test('P3-23 a playing organizer and appointed opponent must both recuse, an inde
   expect(await room.forfeitMatch({ ...command, callerUserId: 'independent' })).toMatchObject({
     ok: true, value: { result: { type: 'forfeit', winnerId: 'team-a', loserId: 'team-b' } },
   })
+})
+
+const reviewScope = { ...refereeScope, trustedTimeMs: 400_000 }
+
+async function correctionFixture(kind: 'stage' | 'round' | 'closed') {
+  const source = stageConfig({ format: 'roundRobin' })
+  source.matchFormat = { type: 'fixedGames', value: 1 }
+  const setup = await e6c2aLockedMatch({
+    ...(kind === 'round' ? { teamCount: 4, format: 'singleElimination' as const,
+      matchFormat: { type: 'firstToWins' as const, value: 1 } }
+      : { format: 'roundRobin' as const, matchFormat: source.matchFormat }),
+    ...(kind === 'stage' ? { announcedPlan: ticket21TwoStagePlan(source,
+      [{ rank: 1, destinationSeed: 7 }, { rank: 2, destinationSeed: 3 }]) } : {}),
+    automaticRoundProgression: true,
+  })
+  const ids = kind === 'round' ? await e6StartAndProvisionOtherFirstRoundMatches(setup) : [setup.matchId]
+  const stage = JSON.parse(setup.meta().server_state_json).tournament.stages[0]
+  for (const [index, id] of ids.entries()) {
+    const team = stage.rounds[0].matches.find((item: JsonObject) => item.matchId === id).participants[0]
+    const played = await e6SubmitTournamentGame(setup, id, 210_000 + index, { type: 'winner', team })
+    expect(played.result.ok).toBe(true)
+  }
+  const match = stage.rounds[0].matches[0]
+  const input = { stageId: stage.config.stageId as string, matchId: match.matchId as string, reason: '複核原局結論',
+    action: { type: 'correct' as const, replacement: { type: 'win' as const,
+      winnerId: match.participants[1] as string, loserId: match.participants[0] as string, winnerGames: 1, loserGames: 0 } } }
+  const preview = await setup.room.previewReview(reviewScope, input)
+  expect(preview).toMatchObject({ ok: true })
+  if (!preview.ok) throw new Error(preview.error.code)
+  const command = { ...input, commandId: 'review-1', previewId: preview.value.previewId }
+  return { ...setup, command, input, preview: preview.value }
+}
+
+for (const kind of ['round', 'stage'] as const) {
+  test.serial('P3-2' + (kind === 'round' ? '4' : '6') + ' Waiting ' + kind + ' requires fresh T and a single retirement', async () => {
+    const setup = await correctionFixture(kind)
+    const { room, preview, sql, command } = setup
+    expect(preview.impacts).toHaveLength(1)
+    const impact = preview.impacts[0]!
+    if (kind === 'stage') expect(impact.before.seeds).not.toEqual(impact.after!.seeds)
+    expect(impact.before.pairs.map(item => item.matchId)).not.toEqual(impact.after!.pairs.map(item => item.matchId))
+    const revoked: string[] = []
+    const ns = gameRoomNamespace(testGameRoomReadyAck)
+    setup.env.GAME_ROOM = { ...ns, get: () => ({ ...ns.get(),
+      holdCompetitionGame: async () => 'held',
+      revokeCompetitionGame: async (request: CompetitionGameAdmissionRequest) => {
+        revoked.push(request.bindingRef.gameId)
+        return 'revoked'
+      },
+    }) }
+    expect(await room.applyReview(reviewScope, { ...command, stageId: 'other' })).toMatchObject({ ok: false })
+    expect(await room.applyReview(reviewScope, { ...command, previewId: '0'.repeat(64) })).toMatchObject({ ok: false })
+    const result = await atRoundDeliveryTime(400_000, () => room.applyReview(reviewScope, command))
+    expect(result).toMatchObject({ ok: true, value: { status: 'applied' } })
+    expect(await room.applyReview(reviewScope, command)).toEqual(result)
+    expect(revoked).toHaveLength(impact.before.pairs.length)
+    const corrected = await room.readTournament(e6d1bReadRequest('organizer-1'))
+    if (!corrected.ok) throw Error(corrected.error.code)
+    const parsed = parseCompetitionTournamentViewResponse(corrected.value, 'competition-1')
+    expect(parsed.stages[0]!.correctionCount).toBe(1)
+    expect(parsed.stages.at(-1)!.scheduleGeneration).toBe(1)
+    expect(sql.database.query("SELECT * FROM competition_round_publication WHERE status='retired'").all()).toHaveLength(1)
+    const desk = await room.readReviews(refereeScope.competitionId, refereeScope.callerUserId)
+    expect(desk).toMatchObject({ ok: true, value: { announcements: [{ stageId: impact.before.stageId }] } })
+    if (!desk.ok) throw new Error(desk.error.code)
+    const { stageId, roundNumber, oldStartMs } = desk.value.announcements[0]!
+    const announce = { ...reviewScope, commandId: 'announce-again', stageId, roundNumber, roundStartMs: oldStartMs,
+      expectedRevision: desk.value.revision, refereeAssignments: [] }
+    expect(await room.announceRound(announce)).toMatchObject({ ok: false })
+    expect(await room.announceRound({ ...announce, roundStartMs: 699_999 })).toMatchObject({ ok: false })
+    const fresh = { ...announce, roundStartMs: 1_200_000 }
+    expect(await atRoundDeliveryTime(400_000, () => room.announceRound(fresh))).toMatchObject({ ok: true })
+    expect(await room.announceRound(fresh)).toMatchObject({ ok: true, value: { idempotent: true } })
+    await atRoundDeliveryTime(899_999, () => room.alarm())
+    const released = await atRoundDeliveryTime(900_000, () => room.readRoundPublication({ ...refereeScope, stageId, roundNumber }))
+    expect(released).toMatchObject({ ok: true, value: { publication: { status: 'released', requiresReferee: false } } })
+    if (!released.ok || !released.value.publication) throw Error('新房沒有公告')
+    for (const newRoom of released.value.publication.rooms) {
+      expect(revoked).not.toContain(newRoom.gameId)
+      expect(newRoom.ackConfirmedAtMs).toBe(899_999)
+    }
+    for (const old of impact.before.pairs) {
+      expect(await room.readParticipantGame({ ...refereeScope, callerUserId: 'a-1', matchId: old.matchId }))
+        .toMatchObject({ ok: false })
+    }
+  })
+}
+
+test.serial('P3-27 completed tournament retains frozen decks, replays and original history', async () => {
+  const { room, sql, preview, command, input } = await correctionFixture('closed')
+  expect(preview.completed).toBe(true)
+  const immutable = () => [sql.database.query('SELECT * FROM competition_completion').all(),
+    sql.database.query('SELECT match_checkpoint_json,match_projection_json FROM competition_matches').all()]
+  const before = immutable()
+  expect(await room.previewReview(reviewScope, { ...input, action: { type: 'rematch' } }))
+    .toMatchObject({ ok: false, error: { code: 'eventClosed' } })
+  expect(await room.applyReview({ ...reviewScope, callerUserId: 'a-1' }, command)).toMatchObject({ ok: false })
+  const result = await room.applyReview(reviewScope, command)
+  expect(result).toMatchObject({ ok: true, value: { status: 'applied' } })
+  expect(await room.applyReview(reviewScope, command)).toEqual(result)
+  expect(await room.applyReview(reviewScope, { ...command, commandId: 'duplicate' })).toMatchObject({ ok: false })
+  expect(immutable()).toEqual(before)
+  const view = await room.readTournament(e6d1bReadRequest(null))
+  expect(view).toMatchObject({ ok: true, value: { publication: { replays: [{ matchId: input.matchId }] } } })
+  if (!view.ok) throw Error(view.error.code)
+  const parsed = parseCompetitionTournamentViewResponse(view.value, 'competition-1')
+  expect(parsed.stages[0]!.correctionCount).toBe(1)
+  expect(parsed.stages[0]!.standings[0]!.teamId).toBe(input.action.replacement.winnerId)
+  expect(await room.readReviews('competition-1', null)).toMatchObject({ value: { history: [
+    { previous: preview.previous, action: input.action, reason: input.reason, actorUserId: 'organizer-1' },
+  ] } })
+})
+
+test.serial('P3-25 confirmed pause replaces the same game slot and resets the clock exactly once', async () => {
+  const setup = await refereeFixture()
+  const { sql, room, matchId } = setup
+  const link = () => sql.database.query('SELECT * FROM competition_game_provision WHERE match_id=?').get(matchId) as
+    { game_id: string; binding_json: string; game_number: number; status: string }
+  const old = link()
+  const binding = JSON.parse(old.binding_json)
+  const input = { matchId, stageId: binding.roundRef.stageId, reason: '連線故障', action: { type: 'rematch' as const } }
+  const scope = { ...reviewScope, trustedTimeMs: 63_500 }
+  expect(await room.previewReview(scope, input)).toMatchObject({ ok: false, error: { code: 'pauseRequired' } })
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '待判' }, 3_100)
+  const preview = await room.previewReview(scope, input)
+  expect(preview).toMatchObject({ ok: true })
+  if (!preview.ok) throw new Error(preview.error.code)
+  const command = { ...input, previewId: preview.value.previewId, commandId: 'replay-once' }
+  setup.env.GAME_ROOM = gameRoomNamespace(testGameRoomReadyAck)
+  expect(await room.applyReview({ ...scope, callerUserId: 'a-1' }, command)).toMatchObject({ ok: false })
+  const result = await room.applyReview(scope, command)
+  expect(result).toMatchObject({ ok: true, value: { status: 'applied', game: { gameId: old.game_id } } })
+  expect(await room.applyReview(scope, command)).toEqual(result)
+  expect(link()).toMatchObject({ game_number: old.game_number, status: 'provisioned' })
+  expect(link().game_id).not.toEqual(old.game_id)
+  expect(JSON.parse(link().binding_json)).toMatchObject({ firstPlayer: binding.firstPlayer, players: binding.players,
+    turnOrder: binding.turnOrder, startKind: binding.startKind, expectedMatchRevision: 5 })
+  expect(await room.readParticipantGame({ ...refereeScope, matchId, callerUserId: 'a-1' }))
+    .toMatchObject({ ok: true, value: { game: { gameId: link().game_id } } })
+})
+
+test.serial('P3-28 workerd SQLite restart | rematch ACK replay, locked roster, clock, result and duplicate terminal', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { Miniflare, convertV4MiniflareOptions } = await import('miniflare')
+  const setup = await refereeFixture()
+  const { room, matchId, sql } = setup
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '重賽' }, 3_100)
+  const old = sql.database.query('SELECT * FROM competition_game_provision').get() as { binding_json: string }
+  const origin = JSON.parse(old.binding_json) as CompetitionGameBinding
+  const input = { stageId: origin.roundRef.stageId, matchId, action: { type: 'rematch' as const }, reason: '中斷' }
+  const preview = await room.previewReview(reviewScope, input)
+  if (!preview.ok) throw Error(preview.error.code)
+  const command = { ...input, previewId: preview.value.previewId, commandId: 'restart-rematch' }
+  const tables = sql.database.query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'competition_%'").all() as { name: string }[]
+  const seed = Object.fromEntries(tables.filter(({ name }) => name !== 'competition_schema_migrations')
+    .map(({ name }) => [name, sql.database.query('SELECT * FROM ' + name).all()]))
+  const built = await Bun.build({ entrypoints: [new URL('../../tests/fixtures/review-restart.mjs', import.meta.url).pathname],
+    target: 'browser', external: ['cloudflare:workers', '*.wasm'] })
+  if (!built.success) throw new Error(String(built.logs))
+  const contents = await built.outputs[0]!.text()
+  const path = await mkdtemp(join(tmpdir(), 'fewfc-workerd-'))
+  const wasm = new Uint8Array(await Bun.file(new URL('../wasm/fewfc.wasm', import.meta.url)).arrayBuffer())
+  async function boot(data: object) {
+    const mf = new Miniflare(convertV4MiniflareOptions({
+      resourcePersistencePath: path, compatibilityDate: '2026-07-01', cf: false,
+      modules: [
+        { type: 'ESModule', path: 'worker.mjs', contents },
+        { type: 'CompiledWasm', path: 'wasm/fewfc.wasm', contents: wasm },
+      ],
+      durableObjects: {
+        COMPETITION_ROOM: { className: 'Parent', useSQLite: true },
+        GAME_ROOM: { className: 'Child', useSQLite: true },
+      },
+    }))
+    try {
+      const response = await mf.dispatchFetch('http://local/', { method: 'POST',
+        body: JSON.stringify({ scope: reviewScope, command, ...data }) })
+      if (!response.ok) throw Error((await response.text()).slice(0, 700))
+      return JSON.parse(await response.text())
+    } finally { await mf.dispose() }
+  }
+  try {
+    const first = await boot({ seed })
+    expect(first.decision).toMatchObject({ ok: true, value: { status: 'applied' } })
+    expect(first.child.admission.status).toBe('released')
+    expect(first.child.binding).toMatchObject({ matchId, gameNumber: 1, firstPlayer: origin.firstPlayer,
+      players: origin.players, turnOrder: origin.turnOrder, deckSnapshot: origin.deckSnapshot })
+    const second = await boot({})
+    expect(second.snapshot.boot).not.toBe(first.snapshot.boot)
+    expect(second.child.boot).not.toBe(first.child.boot)
+    expect(second).toEqual({ ...first, snapshot: { ...first.snapshot, boot: second.snapshot.boot },
+      child: { ...first.child, boot: second.child.boot } })
+    const { request } = await e6SubmitTournamentGame(setup, matchId, 500_000, { type: 'winner', team: 'team-a' }, origin)
+    const terminal = { ...request, expectedMatchRevision: first.snapshot.match.revision }
+    const scored = await boot({ terminal })
+    expect(scored.result).toMatchObject({ ok: true })
+    const again = await boot({ terminal })
+    expect(again.result).toMatchObject({ ok: true, value: { idempotent: true } })
+    expect(again.snapshot.match).toEqual(scored.snapshot.match)
+    expect(again.snapshot.tournament).toEqual(scored.snapshot.tournament)
+    expect(again.snapshot.records).toHaveLength(1)
+  } finally { await rm(path, { recursive: true, force: true }) }
+}, 30_000)
+
+test.serial('P3-28 lost revoke ACK then alarm and delayed duplicate apply preserve the same generation', async () => {
+  const setup = await correctionFixture('round')
+  const { command, room, sql } = setup
+  const ns = gameRoomNamespace(testGameRoomReadyAck)
+  const calls: CompetitionGameAdmissionRequest[] = []
+  setup.env.GAME_ROOM = { ...ns, get: () => ({ ...ns.get(),
+    revokeCompetitionGame: async (request: CompetitionGameAdmissionRequest) => {
+      calls.push(request)
+      if (calls.length === 1) throw new Error('ACK lost after child commit')
+      return 'revoked'
+    },
+  }) }
+  const pending = await room.applyReview(reviewScope, command)
+  expect(pending).toMatchObject({ ok: true, value: { status: 'pending' } })
+  expect(e6RoundPublicationRows(setup).at(-1)).toMatchObject({ status: 'quiescing' })
+  const restarted = new CompetitionRoomClass(stateFor(sql, setup.alarm), setup.env, setup.adapter)
+  await atRoundDeliveryTime(402_000, () => restarted.alarm())
+  expect(calls).toHaveLength(3)
+  expect(calls[0]).toEqual(calls[1])
+  expect(calls[0]!.bindingRef.gameId).not.toBe(calls[2]!.bindingRef.gameId)
+  expect(await restarted.applyReview(reviewScope, command)).toMatchObject({ value: { status: 'applied' } })
+  expect(calls).toHaveLength(3)
+  expect(e6RoundPublicationRows(setup).at(-1)).toMatchObject({ status: 'retired' })
+  expect(sql.database.query('SELECT * FROM competition_reviews').all()).toHaveLength(1)
+})
+
+for (const kind of ['stage', 'round'] as const) {
+  test.serial('P3-28 GameStarted wins during ' + kind + ' hold, including partial hold rollback', async () => {
+    const setup = await correctionFixture(kind)
+    const { input, room, sql } = setup
+    const calls: string[] = []
+    const ns = gameRoomNamespace(testGameRoomReadyAck)
+    setup.env.GAME_ROOM = { ...ns, get: () => ({ ...ns.get(),
+      holdCompetitionGame: async (req: CompetitionGameAdmissionRequest, release: boolean) => {
+        calls.push((release ? 'release:' : 'hold:') + req.bindingRef.gameId)
+        return release ? 'released' : calls.length === (kind === 'round' ? 2 : 1) ? 'started' : 'held'
+      },
+      revokeCompetitionGame: async () => { calls.push('revoked'); return 'revoked' },
+    }) }
+    const stageId = setup.preview.impacts[0]!.before.stageId
+    const header = sql.database.query('SELECT * FROM competition_round_publication WHERE stage_id=? ORDER BY round_number DESC LIMIT 1')
+      .get(stageId) as { round_start_ms: number }
+    const time = header.round_start_ms - 300_001
+    await atRoundDeliveryTime(time, () => room.alarm())
+    const scope = { ...reviewScope, trustedTimeMs: time + 10_000 }
+    const preview = await room.previewReview(scope, input)
+    if (!preview.ok) throw new Error(preview.error.code)
+    const command = { ...setup.command, previewId: preview.value.previewId }
+    const original = setup.meta().server_state_json
+    const result = await atRoundDeliveryTime(scope.trustedTimeMs, () => room.applyReview(scope, command))
+    expect(result).toMatchObject({ ok: true, value: { status: 'needsDecision' } })
+    expect(calls).not.toContain('revoked')
+    expect(await room.retainSchedule(scope, command.commandId))
+      .toMatchObject({ ok: false, error: { code: 'pauseRequired' } })
+    expect(calls.filter(call => call.startsWith('release:'))).toHaveLength(kind === 'stage' ? 1 : 2)
+    expect(setup.meta().server_state_json).toEqual(original)
+    expect(e6RoundPublicationRows(setup).at(-1)).toMatchObject({ status: 'released' })
+    expect(await room.applyReview(scope, command)).toEqual(result)
+  })
+}
+
+for (const unlimited of [true, false]) {
+  test.serial('P3-25 last scored game is archived and only replacement counts, unlimited=' + unlimited, async () => {
+    const setup = await e6c2aLockedMatch({ matchFormat: { type: 'firstToWins', value: 2 },
+      clockConfig: unlimited ? { mainTimeMs: null, actionTimeMs: null, outOfTurnChoiceTimeMs: null }
+        : { mainTimeMs: 1_000, actionTimeMs: 200, outOfTurnChoiceTimeMs: 30 } })
+    const { room, sql, matchId } = setup
+    const match = () => {
+      const row = sql.database.query('SELECT match_projection_json FROM competition_matches WHERE match_id = ?')
+        .get(matchId) as { match_projection_json: string }
+      return JSON.parse(row.match_projection_json).public.match
+    }
+    const original = await e6SubmitTournamentGame(setup, matchId, 200_000, { type: 'winner', team: 'team-a' })
+    expect(original.result.ok).toBeTrue()
+    expect(match().status).toBe('awaitingFirstPlayer')
+    const input = { stageId: setup.stage.stageId, matchId, action: { type: 'rematch' as const }, reason: '誤判' }
+    const preview = await room.previewReview(reviewScope, input)
+    expect(preview).toMatchObject({ ok: true, value: { game: { gameNumber: 1 } } })
+    if (!preview.ok) throw Error(preview.error.code)
+    const command = { ...input, commandId: 'replace-last', previewId: preview.value.previewId }
+    setup.env.GAME_ROOM = gameRoomNamespace(testGameRoomReadyAck)
+    const result = await room.applyReview(reviewScope, command)
+    expect(result).toMatchObject({ ok: true, value: { status: 'applied' } })
+    expect(match()).toMatchObject({ score: [0, 0], games: [], nextGame: { gameNumber: 1 } })
+    const archived = sql.database.query('SELECT archived_game_json FROM competition_reviews').get() as { archived_game_json: string }
+    const archive = JSON.parse(archived.archived_game_json)
+    expect(JSON.parse(archive.row.match_checkpoint_json).history.at(-1).submission)
+      .toMatchObject({ gameRecordId: original.request.gameRecordId, terminalEvidence: original.request.terminalEvidence })
+    const sample = await e6e2aCheckedRead(setup, 410_000)
+    expect(sample.clock.teams.every(team => team.mainTimeRemainingMs === (unlimited ? null : 1_000)
+      && team.byoyomiTimeRemainingMs === (unlimited ? null : 200) && !team.byoyomiActive)).toBeTrue()
+    expect(await room.ingestGameTerminal(original.request)).toMatchObject({ ok: true, value: { idempotent: true } })
+    expect(await room.ingestGameTerminal({ ...original.request, commandId: 'late-old' }))
+      .toMatchObject({ ok: false, error: { code: 'matchRevisionConflict' } })
+    expect(match().games).toHaveLength(0)
+    expect(await e6e2aSubmitTerminal(setup, 420_000, 'winner')).toMatchObject({ ok: true })
+    expect(match().games).toHaveLength(1)
+    expect(match().games[0].gameRecordId).not.toBe(original.request.gameRecordId)
+    expect(await room.applyReview(reviewScope, command)).toEqual(result)
+    expect(match().games).toHaveLength(1)
+  })
+}
+
+test.serial('P3-26 started qualified stage blocks reassignment until an authorized referee confirms pause and retains', async () => {
+  const setup = await correctionFixture('stage')
+  const { room, sql, input, command } = setup
+  setup.env.GAME_ROOM = gameRoomNamespace(testGameRoomReadyAck, async request => ({
+    ok: true, value: { ...request, idempotent: false },
+  }), async () => true)
+  const header = () => sql.database.query("SELECT * FROM competition_round_publication WHERE stage_id='stage-followup'").get() as {
+    round_start_ms: number; release_decision_id: string; manifest_json: string
+  }
+  const time = header().round_start_ms - 150_000
+  await atRoundDeliveryTime(time - 150_001, () => room.alarm())
+  const target = JSON.parse(header().manifest_json).rooms[0]
+  const matchId = target.matchId as string
+  const scope = { ...refereeScope, trustedTimeMs: time + 1 }
+  const start = { ...refereeScope, matchId, commandId: 'stage-start', expectedMatchRevision: 2,
+    evidence: { bindingRef: target.bindingRef, releaseDecisionId: header().release_decision_id,
+      gameInstanceId: 'qualified-game', startSequence: 1, startedAtMs: time, initialWindow: { type: 'preparation' as const } } }
+  await atRoundDeliveryTime(time, async () => {
+    expect(await room.ingestInitialGameStarted(start)).toMatchObject({ ok: true })
+    expect(await room.applyReview(scope, command)).toMatchObject({ ok: false, error: { code: 'revisionConflict' } })
+    const preview = await room.previewReview(scope, input)
+    expect(preview).toMatchObject({ value: { needsDecision: true, impacts: [{ before: {
+      pairs: [{ matchId, started: true }], sources: [{ destinationSeed: 7 }, { destinationSeed: 3 }],
+    } }] } })
+    if (!preview.ok) throw Error(preview.error.code)
+    const prior = setup.meta().server_state_json
+    expect(await room.applyReview(scope, { ...command, previewId: preview.value.previewId }))
+      .toMatchObject({ value: { status: 'needsDecision' } })
+    expect(await room.retainSchedule(scope, command.commandId)).toMatchObject({ ok: false, error: { code: 'pauseRequired' } })
+    expect(setup.meta().server_state_json).toEqual(prior)
+    const paused = await room.executeMatch({ ...refereeScope, matchId, expectedMatchRevision: 3,
+      commandId: 'pause-qualified', trustedTimeMs: time + 10,
+      operation: { type: 'clockPause', matchId, reason: '資格複核' } })
+    expect(paused).toMatchObject({ ok: true })
+    const decision = await room.retainSchedule({ ...scope, trustedTimeMs: time + 90_000 }, command.commandId)
+    expect(decision).toMatchObject({ value: { status: 'retained' } })
+    expect(JSON.parse(setup.meta().server_state_json).tournament).toEqual(JSON.parse(prior).tournament)
+    const finish = await room.forfeitMatch({ ...scope, matchId, loserId: 'team-a', commandId: 'final-forfeit',
+      trustedTimeMs: time + 95_000, expectedMatchRevision: 4, reason: '退賽' })
+    expect(finish).toMatchObject({ ok: true })
+    expect(sql.database.query('SELECT * FROM competition_completion').all()).toHaveLength(1)
+    const final = setup.meta()
+    // 完賽後更改來源勝方會更換已打過的種子與配對，不能讓賽程重開。
+    expect(await room.previewReview({ ...scope, trustedTimeMs: time + 96_000 }, input))
+      .toMatchObject({ ok: false, error: { code: 'eventClosed' } })
+    expect(setup.meta()).toEqual(final)
+  })
+})
+
+test.serial('P3-25 entering byoyomi then rematching clears entry sequence, paused state and deductions', async () => {
+  const setup = await refereeFixture()
+  const { room, sql, matchId } = setup
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '等待重賽' }, 4_050)
+  const readClock = () => JSON.parse((sql.database.query('SELECT clock_checkpoint_json FROM competition_matches')
+    .get() as { clock_checkpoint_json: string }).clock_checkpoint_json)
+  expect(readClock().teams.find((team: JsonObject) => team.team === 'team-a')).toMatchObject({ enteredByoyomi: true })
+  const input = { matchId, stageId: setup.stage.stageId, action: { type: 'rematch' as const }, reason: '誤觸' }
+  const preview = await room.previewReview(reviewScope, input)
+  if (!preview.ok) throw Error(preview.error.code)
+  const command = { ...input, commandId: 'new-clock', previewId: preview.value.previewId }
+  setup.env.GAME_ROOM = gameRoomNamespace(testGameRoomReadyAck)
+  expect(await room.applyReview(reviewScope, command)).toMatchObject({ ok: true })
+  const clock = readClock()
+  expect(clock).toMatchObject({ paused: null, running: null })
+  for (const team of clock.teams) expect(team).toMatchObject({ mainTimeRemainingMs: 1000, enteredByoyomi: false,
+    actionByoyomiStarted: false, byoyomiEntrySequence: null })
+})
+
+test.serial('P3-24 self recusal and forged score leave the review log empty', async () => {
+  const own = await refereeFixture(true)
+  expect(await own.room.previewReview(reviewScope, { matchId: own.matchId, stageId: own.stage.stageId,
+    reason: '不得裁判自己', action: { type: 'rematch' } })).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+  const { input, room, sql } = await correctionFixture('closed')
+  for (const patch of [{ winnerId: 'outsider' }, { winnerGames: 2 }, { winnerGames: 0 }]) {
+    expect(await room.previewReview(reviewScope, { ...input, action: { type: 'correct',
+      replacement: { ...input.action.replacement, ...patch } } })).toMatchObject({ ok: false })
+  }
+  expect(sql.database.query('SELECT * FROM competition_reviews').all()).toHaveLength(0)
+})
+
+test.serial('P3-28 all released games must be held before any revoke, duplicate delivery cannot race ahead', async () => {
+  const setup = await correctionFixture('round')
+  const { room, sql, input } = setup
+  const ns = gameRoomNamespace(testGameRoomReadyAck)
+  let enter = () => {}
+  const entered = new Promise<void>(resolve => { enter = resolve })
+  let unblock = () => {}
+  const delay = new Promise<void>(resolve => { unblock = resolve })
+  const calls: string[] = []
+  setup.env.GAME_ROOM = { ...ns, get: () => ({ ...ns.get(),
+    holdCompetitionGame: async () => {
+      calls.push('hold')
+      if (calls.length === 2) { enter(); await delay }
+      return 'held'
+    },
+    revokeCompetitionGame: async () => { calls.push('revoke'); return 'revoked' },
+  }) }
+  const time = (sql.database.query('SELECT round_start_ms AS t FROM competition_round_publication WHERE round_number = 2').get() as { t: number }).t - 300_001
+  await atRoundDeliveryTime(time, () => room.alarm())
+  const scope = { ...refereeScope, trustedTimeMs: time + 20_000 }
+  const preview = await room.previewReview(scope, input)
+  if (!preview.ok) throw Error(preview.error.code)
+  const command = { ...setup.command, previewId: preview.value.previewId }
+  expect(e6RoundPublicationRows(setup).at(-1)).toMatchObject({ status: 'released' })
+  const applying = room.applyReview(scope, command)
+  await Promise.race([entered, applying.then(result => { throw Error('missing delivery ' + JSON.stringify(result)) })])
+  const duplicate = room.applyReview(scope, command)
+  expect(calls).toEqual(['hold', 'hold'])
+  expect(e6RoundPublicationRows(setup).at(-1)).toMatchObject({ status: 'quiescing' })
+  unblock()
+  const [first, second] = await Promise.all([applying, duplicate])
+  expect(first).toMatchObject({ value: { status: 'applied' } })
+  expect(second).toEqual(first)
+  expect(calls).toEqual(['hold', 'hold', 'revoke', 'revoke'])
+})
+
+test.serial('P3-25 rematch of an elimination continuation keeps slot two without charging carry-forward time or creating slot three', async () => {
+  const setup = await e6c2aLockedMatch({ format: 'singleElimination', matchFormat: { type: 'firstToWins', value: 1 } })
+  const { room, matchId, sql } = setup
+  expect(await e6c2aSubmitDraw(setup, 'tie-first')).toMatchObject({ ok: true })
+  const games = () => sql.database.query(
+    'SELECT game_number, game_id, binding_json FROM competition_game_provision ORDER BY game_number',
+  ).all() as { game_id: string; binding_json: string; game_number: number }[]
+  const before = games()
+  const original = JSON.parse(before[1]!.binding_json)
+  expect(original.startKind.type).toBe('eliminationDrawContinuation')
+  setup.env.GAME_ROOM = gameRoomNamespace(testGameRoomReadyAck, async request => ({
+    ok: true, value: { ...request, idempotent: false },
+  }), async () => true)
+  await e6e2aClockCommand(setup, { type: 'clockNewGame', matchId, time: 'carryForward' }, 140_000)
+  await e6e2aClockCommand(setup, { type: 'clockBeginAction', matchId, team: 'team-a', turn: 1 }, 140_001)
+  await e6e2aClockCommand(setup, { type: 'clockPause', matchId, reason: '第二局爭議' }, 150_000)
+  expect((await e6e2aCheckedRead(setup, 151_000)).clock.teams[0]!.mainTimeRemainingMs).toBeLessThan(300_000)
+  const input = { matchId, stageId: setup.stage.stageId, action: { type: 'rematch' as const }, reason: '第二局重賽' }
+  const preview = await room.previewReview(reviewScope, input)
+  if (!preview.ok) throw Error(preview.error.code)
+  const command = { ...input, previewId: preview.value.previewId, commandId: 'redo-second' }
+  expect(await room.applyReview(reviewScope, command)).toMatchObject({ value: { status: 'applied', game: { gameNumber: 2 } } })
+  expect(games()).toHaveLength(2)
+  expect(games()[0]).toEqual(before[0])
+  expect(games()[1]!.game_id).not.toBe(before[1]!.game_id)
+  expect(JSON.parse(games()[1]!.binding_json)).toMatchObject({ firstPlayer: original.firstPlayer, turnOrder: original.turnOrder })
+  const sample = await e6e2aCheckedRead(setup, 420_000)
+  expect(sample.clock.teams.every(team => team.mainTimeRemainingMs === 300_000)).toBeTrue()
+  expect(await e6e2aSubmitTerminal(setup, 421_000, 'winner')).toMatchObject({ ok: true,
+    value: { matchProjection: { public: { match: { status: 'completed', games: [{ gameNumber: 1 }, { gameNumber: 2 }] } } } } })
+  expect(games()).toHaveLength(2)
 })

@@ -820,7 +820,7 @@ export interface CompetitionRoomAuditRecord {
   matchId: string | null
   actorUserId: string
   role: CompetitionRoomRole
-  operationType: CompetitionOperationName | 'forfeitMatch' | 'grantReferee' | 'revokeReferee'
+  operationType: CompetitionOperationName | 'rematch' | 'retainSchedule' | 'forfeitMatch' | 'grantReferee' | 'revokeReferee'
     | 'materializeScheduledMatch' | 'startScheduledMatch' | 'ingestGameTerminal'
     | 'provisionScheduledGame' | 'provisionInitialScheduledGame'
     | 'provisionAssignedScheduledGame'
