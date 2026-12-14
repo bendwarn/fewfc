@@ -50,6 +50,7 @@ jobs:
           bun-version: 1.4.2
       - uses: pnpm/action-setup@v6
         with:
+          version: '12'
           package_json_file: apps/web/package.json
           cache: true
           cache_dependency_path: apps/web/pnpm-lock.yaml
@@ -131,6 +132,7 @@ jobs:
           bun-version: 1.4.2
       - uses: pnpm/action-setup@v6
         with:
+          version: '12'
           package_json_file: apps/web/package.json
           cache: true
           cache_dependency_path: apps/web/pnpm-lock.yaml
@@ -183,6 +185,7 @@ jobs:
           bun-version: 1.4.2
       - uses: pnpm/action-setup@v6
         with:
+          version: '12'
           package_json_file: apps/web/package.json
           cache: true
           cache_dependency_path: apps/web/pnpm-lock.yaml

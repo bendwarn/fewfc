@@ -2,14 +2,13 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import ts from 'typescript'
-import { packageManager, scripts } from '../package.json'
+import { scripts } from '../package.json'
 
 const web = resolve(import.meta.dir, '..')
 const source = (path: string, text = readFileSync(resolve(web, path), 'utf8')) =>
   ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
 
 test('nuxt-env selects the matching deploy file and keeps local defaults', () => {
-  expect(packageManager).toMatch(/^pnpm@/)
   for (const name of ['build', 'postinstall', 'typecheck'] as const) {
     expect(scripts[name]).not.toMatch(/--dotenv|\.env\./)
   }
