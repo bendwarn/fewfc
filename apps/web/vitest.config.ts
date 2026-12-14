@@ -1,17 +1,24 @@
-import { defineVitestConfig } from '@nuxt/test-utils/config'
+import { fileURLToPath } from 'node:url'
+import { storybookTest } from '@storybook/addon-vitest/vitest-plugin'
+import { playwright } from '@vitest/browser-playwright'
+import { defineConfig } from 'vitest/config'
 
-export default defineVitestConfig({
-  // test-utils 的 Vitest 4 備援匯入仍會被 Vite 解析；Vitest 5 改由 runtime 提供。
-  resolve: {
-    alias: { 'vitest/environments': 'vitest/runtime' },
-  },
+export default defineConfig({
+  plugins: [
+    storybookTest({
+      configDir: fileURLToPath(new URL('./.storybook', import.meta.url)),
+    }),
+  ],
   test: {
-    include: ['tests/component/**/*.nuxt.spec.ts'],
-    environment: 'nuxt',
-    environmentOptions: {
-      nuxt: {
-        domEnvironment: 'happy-dom',
-      },
+    name: 'storybook',
+    maxWorkers: 1,
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright(),
+      // 沿用舊 Playwright runner 的桌面視窗尺寸。
+      viewport: { width: 1280, height: 720 },
+      instances: [{ browser: 'chromium' }],
     },
   },
 })

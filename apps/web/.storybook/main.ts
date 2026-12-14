@@ -6,7 +6,7 @@ import { pageImports } from './page-imports.ts'
 
 const config: StorybookConfig = {
   stories: ['../stories/**/*.stories.@(ts|tsx)'],
-  addons: ['@storybook/addon-mcp'],
+  addons: ['@storybook/addon-mcp', '@storybook/addon-vitest'],
   framework: { name: '@storybook/vue3-vite', options: {} },
   docs: { autodocs: 'tag' },
   features: { componentsManifest: true },
