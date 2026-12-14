@@ -20431,7 +20431,8 @@ test.serial('P3-28 workerd SQLite restart | rematch ACK replay, locked roster, c
       },
     }))
     try {
-      const response = await mf.dispatchFetch('http://local/', { method: 'POST',
+      // Bun 不會套用 Miniflare 的自訂 dispatcher，直接連到 workerd 的監聽位址。
+      const response = await fetch(await mf.ready, { method: 'POST',
         body: JSON.stringify({ scope: reviewScope, command, ...data }) })
       if (!response.ok) throw Error((await response.text()).slice(0, 700))
       return JSON.parse(await response.text())
