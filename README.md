@@ -6,6 +6,12 @@
 
 Rust 2024、Bun、pnpm、rustup。首次執行 `bun scripts/setup-worktree.ts`，再到 `apps/web` 執行 `bun run dev`。Cloud 的 Setup 和 Maintenance 使用 `bun scripts/setup-worktree.ts --cloud`。房間稽核用 sqlite3 唯讀開啟資料庫。Miniflare 的 V8 格式與 Bun 不相容，解碼需另裝 Node.js。
 
+## Storybook
+
+在 `apps/web` 執行 `bun run storybook` 可獨立預覽元件。使用 `pnpm exec nuxt dev` 時，則從同一個開發伺服器的 `/_storybook/` 進入。專案的 `bun run dev` 啟動 Wrangler，請另開 Storybook。
+
+新增情境時從 `.storybook/preview` 匯入 `preview`，以 `preview.meta()` 和 `meta.story()` 撰寫。路由使用 `parameters.nuxt.route`，API 回應使用 `registerEndpoint`。執行 `bun run typecheck`、`bun run test:storybook` 和 `bun run test:storybook:layout` 驗證型別、互動及版面。
+
 ## Cloudflare
 
 - 由 [GitHub Workflow](.github/workflows/ci-cd.yml) 負責部署。停用 Workers Builds 自動部署，避免同一次推送部署兩次。GitHub 的 production 環境另設審批。

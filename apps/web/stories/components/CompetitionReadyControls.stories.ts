@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionReadyControls from '~/components/CompetitionReadyControls.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/準備控制',
   component: CompetitionReadyControls,
   tags: ['autodocs'],
@@ -17,10 +17,7 @@ const meta = {
     socketConnected: false,
     loading: false,
   },
-} satisfies Meta<typeof CompetitionReadyControls>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const OrdinaryGame: Story = {}
-export const InvalidCompetitionContext: Story = { args: { mode: { kind: 'invalid' } } }
+export const OrdinaryGame = meta.story()
+export const InvalidCompetitionContext = meta.story({ args: { mode: { kind: 'invalid' } } })

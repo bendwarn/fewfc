@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionParticipantGameEntry from '~/components/CompetitionParticipantGameEntry.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/參賽者對局入口',
   component: CompetitionParticipantGameEntry,
   tags: ['autodocs'],
@@ -13,10 +13,7 @@ const meta = {
     enabled: false,
     editable: false,
   },
-} satisfies Meta<typeof CompetitionParticipantGameEntry>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const SignInRequired: Story = {}
-export const OrganizerEntry: Story = { args: { editable: true } }
+export const SignInRequired = meta.story()
+export const OrganizerEntry = meta.story({ args: { editable: true } })

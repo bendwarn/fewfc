@@ -1,11 +1,11 @@
+import preview from '../../.storybook/preview'
 import { useColorTheme } from '../../.storybook/mocks/useColorTheme'
 import { onBeforeUnmount } from 'vue'
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import PlayerShell from '~/components/PlayerShell.vue'
 import LobbyScreen from '~/components/LobbyScreen.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '共用/玩家導覽與通知',
   component: PlayerShell,
   parameters: { layout: 'fullscreen' },
@@ -22,12 +22,10 @@ const meta = {
     setup: () => ({ args }),
     template: '<PlayerShell v-bind="args"><LobbyScreen :public-rooms="[]" :my-rooms="[]" :loading="false" :busy="false" /></PlayerShell>',
   }),
-} satisfies Meta<typeof PlayerShell>
-export default meta
-type Story = StoryObj<typeof meta>
+})
 
-export const Light: Story = {}
-export const Dark: Story = {
+export const Light = meta.story()
+export const Dark = meta.story({
   decorators: [story => ({
     components: { story },
     setup() {
@@ -36,8 +34,8 @@ export const Dark: Story = {
     },
     template: '<story />',
   })],
-}
-export const Interactions: Story = {
+})
+export const Interactions = meta.story({
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     const trigger = canvas.getByRole('button', { name: '小明的玩家選單' })
@@ -54,4 +52,4 @@ export const Interactions: Story = {
     await userEvent.click(canvas.getAllByRole('button', { name: '關閉通知' })[0]!)
     await expect(args.onDismiss).toHaveBeenCalledWith('turn-1')
   },
-}
+})

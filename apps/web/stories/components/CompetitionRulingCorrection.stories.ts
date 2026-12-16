@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionRulingCorrection from '~/components/CompetitionRulingCorrection.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/裁判更正',
   component: CompetitionRulingCorrection,
   tags: ['autodocs'],
@@ -11,9 +11,6 @@ const meta = {
     contextReady: false,
     matchId: '',
   },
-} satisfies Meta<typeof CompetitionRulingCorrection>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const ContextLoading: Story = {}
+export const ContextLoading = meta.story()

@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import RoomSettingsDialog from '~/components/RoomSettingsDialog.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '房間/建立房間設定',
   component: RoomSettingsDialog,
   tags: ['autodocs'],
@@ -12,12 +12,9 @@ const meta = {
     access: 'private',
     busy: false,
   },
-} satisfies Meta<typeof RoomSettingsDialog>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const PrivateDuel: Story = {}
-export const PublicTeamRoom: Story = { args: { mode: 'team', access: 'public' } }
-export const TimedTeamRoom: Story = { args: { mode: 'team', access: 'public', operationTimeLimitSeconds: 60 } }
-export const Submitting: Story = { args: { busy: true } }
+export const PrivateDuel = meta.story()
+export const PublicTeamRoom = meta.story({ args: { mode: 'team', access: 'public' } })
+export const TimedTeamRoom = meta.story({ args: { mode: 'team', access: 'public', operationTimeLimitSeconds: 60 } })
+export const Submitting = meta.story({ args: { busy: true } })

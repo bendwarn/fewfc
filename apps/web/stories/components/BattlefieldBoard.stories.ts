@@ -1,4 +1,4 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { ref } from 'vue'
 import BattlefieldBoard from '~/components/BattlefieldBoard.vue'
@@ -160,7 +160,7 @@ terminalState.terminalResolution = {
 
 const storyFrame = '<div style="width: 100%; height: 100vh; min-height: 560px;"><BattlefieldBoard v-bind="args" /></div>'
 
-const meta = {
+const meta = preview.meta({
   title: '對局/戰場棋盤',
   component: BattlefieldBoard,
   tags: ['autodocs', 'battlefield'],
@@ -176,13 +176,10 @@ const meta = {
     setup: () => ({ args }),
     template: storyFrame,
   }),
-} satisfies Meta<typeof BattlefieldBoard>
-
-export default meta
-type Story = StoryObj<typeof meta>
+})
 
 // 僅情境控制：用新狀態替換圖騰，驗證詳情不殘留舊資訊。
-const renderTotemRules: NonNullable<Story['render']> = args => ({
+const renderTotemRules = (args: { state: typeof twoPlayerState }) => ({
   components: { BattlefieldBoard },
   setup() {
     const state = ref(args.state)
@@ -195,7 +192,7 @@ const renderTotemRules: NonNullable<Story['render']> = args => ({
   </div>`,
 })
 
-export const TwoPlayerLive: Story = {
+export const TwoPlayerLive = meta.story({
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('region', { name: '五行戰鬥牌對戰桌' })).toBeVisible()
@@ -205,9 +202,9 @@ export const TwoPlayerLive: Story = {
     await expect(actingSeat).toHaveAttribute('aria-current', 'true')
     await expect(canvasElement.querySelector('.environment-chip')).toHaveTextContent('水行')
   },
-}
+})
 
-export const FourPlayerPlayerView: Story = {
+export const FourPlayerPlayerView = meta.story({
   args: { state: fourPlayerState, anchorPlayer: 'alice' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -221,9 +218,9 @@ export const FourPlayerPlayerView: Story = {
     await expect(actingStyle.boxShadow).not.toBe('none')
     await expect(canvasElement.querySelector('.seat-bottom')?.getAttribute('aria-label')).toContain('小明，我方')
   },
-}
+})
 
-export const FourPlayerObserverView: Story = {
+export const FourPlayerObserverView = meta.story({
   args: { state: fourPlayerState, anchorPlayer: null },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -231,9 +228,9 @@ export const FourPlayerObserverView: Story = {
     await expect(canvasElement.querySelector('.seat-bottom')?.getAttribute('aria-label')).toContain('小明，隊伍 1')
     await expect(canvasElement.querySelector('.player-seat[aria-current="true"]')?.getAttribute('aria-label')).toContain('小華，隊伍 2')
   },
-}
+})
 
-export const FourPlayerReplayPerspective: Story = {
+export const FourPlayerReplayPerspective = meta.story({
   args: {
     state: fourPlayerReplayState,
     anchorPlayer: 'carol',
@@ -251,9 +248,9 @@ export const FourPlayerReplayPerspective: Story = {
     const hand = within(detail).getByRole('region', { name: '重播手牌' })
     await expect(within(hand).getByRole('img', { name: '火 3' })).toBeVisible()
   },
-}
+})
 
-export const LivePublicForeignHand: Story = {
+export const LivePublicForeignHand = meta.story({
   args: { state: exposedForeignHandState, anchorPlayer: 'alice', mode: 'live' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -276,9 +273,9 @@ export const LivePublicForeignHand: Story = {
     await expect(within(publicHand).getAllByRole('img')).toHaveLength(1)
     await expect(within(canvas.getByLabelText('小明的手牌')).getByRole('img', { name: '火 3' })).toBeVisible()
   },
-}
+})
 
-export const LiveTotemRules: Story = {
+export const LiveTotemRules = meta.story({
   render: renderTotemRules,
   tags: ['totem-rules'],
   args: { state: totemState },
@@ -304,9 +301,9 @@ export const LiveTotemRules: Story = {
     await expect(within(updated).queryByRole('button', { name: /^青角圖騰：/ })).toBeNull()
     await userEvent.click(within(updated).getByRole('button', { name: '關閉詳情' }))
   },
-}
+})
 
-export const MultiModulePlayerDetail: Story = {
+export const MultiModulePlayerDetail = meta.story({
   args: { state: multiModulePlayerDetailState },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -356,9 +353,9 @@ export const MultiModulePlayerDetail: Story = {
     await expect(bobFactLabels).not.toContain('牌堆中的公開牌')
     await expect(bobFacts.textContent).not.toContain('木 2')
   },
-}
+})
 
-export const ReplayTotemRules: Story = {
+export const ReplayTotemRules = meta.story({
   render: renderTotemRules,
   tags: ['totem-rules'],
   args: { state: totemState, mode: 'replay' },
@@ -384,9 +381,9 @@ export const ReplayTotemRules: Story = {
     await expect(within(updated).queryByRole('button', { name: /^青角圖騰：/ })).toBeNull()
     await userEvent.click(within(updated).getByRole('button', { name: '關閉詳情' }))
   },
-}
+})
 
-export const ReplayHandInspection: Story = {
+export const ReplayHandInspection = meta.story({
   args: { state: replayHandState, mode: 'replay' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -404,9 +401,9 @@ export const ReplayHandInspection: Story = {
     await expect(within(dialog).getByRole('img', { name: '火 3' })).toBeVisible()
     await expect(canvasElement.ownerDocument.body.querySelectorAll('.hand-detail-cards .playing-card')).toHaveLength(1)
   },
-}
+})
 
-export const PersonalDeckDiscardSummary: Story = {
+export const PersonalDeckDiscardSummary = meta.story({
   args: { state: personalDeckState },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -428,9 +425,9 @@ export const PersonalDeckDiscardSummary: Story = {
     })
     await expect(overlapsFormation).toBe(false)
   },
-}
+})
 
-export const TerminalFormation: Story = {
+export const TerminalFormation = meta.story({
   args: { state: terminalState, mode: 'replay' },
   render: args => ({
     components: { BattlefieldBoard, GameConclusionPanel },
@@ -466,4 +463,4 @@ export const TerminalFormation: Story = {
     await expect(canvas.getByRole('button', { name: '返回房間' })).toBeVisible()
     await expect(canvas.getByRole('button', { name: '返回房間' })).toHaveClass(/primary-button/)
   },
-}
+})

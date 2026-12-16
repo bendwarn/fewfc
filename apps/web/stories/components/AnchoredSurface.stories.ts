@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import AnchoredSurface from '~/components/AnchoredSurface.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '元件/AnchoredSurface',
   component: AnchoredSurface,
   tags: ['autodocs'],
@@ -18,9 +18,6 @@ const meta = {
     setup: () => ({ args }),
     template: '<AnchoredSurface v-bind="args"><section class="panel"><h2 id="anchored-example-title">錨定詳情</h2><p>此面板會依觸發位置與視窗邊界調整。</p><button type="button">檢視內容</button></section></AnchoredSurface>',
   }),
-} satisfies Meta<typeof AnchoredSurface>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const Default: Story = {}
+export const Default = meta.story()

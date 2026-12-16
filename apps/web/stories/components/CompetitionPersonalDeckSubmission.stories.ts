@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionPersonalDeckSubmission from '~/components/CompetitionPersonalDeckSubmission.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/個人牌組提交',
   component: CompetitionPersonalDeckSubmission,
   tags: ['autodocs'],
@@ -15,9 +15,6 @@ const meta = {
     pending: false,
     ownDeckSubmitted: false,
   },
-} satisfies Meta<typeof CompetitionPersonalDeckSubmission>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const NoActiveTeam: Story = {}
+export const NoActiveTeam = meta.story()

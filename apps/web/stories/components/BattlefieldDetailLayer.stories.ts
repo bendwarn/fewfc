@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import BattlefieldDetailLayer from '~/components/BattlefieldDetailLayer.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '對局/戰場詳情面板',
   component: BattlefieldDetailLayer,
   tags: ['autodocs'],
@@ -17,10 +17,7 @@ const meta = {
     setup: () => ({ args }),
     template: '<BattlefieldDetailLayer v-bind="args"><ul><li>火 3</li><li>水 2</li><li>木 1</li></ul></BattlefieldDetailLayer>',
   }),
-} satisfies Meta<typeof BattlefieldDetailLayer>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const DiscardDetails: Story = {}
-export const Closed: Story = { args: { open: false } }
+export const DiscardDetails = meta.story()
+export const Closed = meta.story({ args: { open: false } })

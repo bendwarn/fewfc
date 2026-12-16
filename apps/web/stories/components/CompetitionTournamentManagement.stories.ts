@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionTournamentManagement from '~/components/CompetitionTournamentManagement.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/賽程設定',
   component: CompetitionTournamentManagement,
   tags: ['autodocs'],
@@ -12,9 +12,6 @@ const meta = {
     contextReady: false,
     busy: false,
   },
-} satisfies Meta<typeof CompetitionTournamentManagement>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const ContextLoading: Story = {}
+export const ContextLoading = meta.story()

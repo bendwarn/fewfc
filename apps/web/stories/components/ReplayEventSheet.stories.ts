@@ -1,5 +1,5 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { computed, defineComponent, nextTick, ref } from 'vue'
+import preview from '../../.storybook/preview'
+import { computed, nextTick, ref } from 'vue'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import ReplayEventSheet from '~/components/ReplayEventSheet.vue'
 import type { BattleRecordTimelineGroup } from '~/components/BattleRecordTimeline.vue'
@@ -19,7 +19,7 @@ const recordEntries = [
   })),
 ]
 
-const ReplayEventSheetStory = defineComponent({
+const renderReplayEventSheet = () => ({
   components: { ReplayEventSheet },
   setup() {
     const open = ref(false)
@@ -64,17 +64,15 @@ const ReplayEventSheetStory = defineComponent({
   `,
 })
 
-const meta = {
+const meta = preview.meta({
   title: '對局/重播手機紀錄面板',
-  component: ReplayEventSheetStory,
+  component: ReplayEventSheet,
   tags: ['battlefield'],
   parameters: { layout: 'fullscreen' },
-} satisfies Meta<typeof ReplayEventSheetStory>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const PerspectiveAndFocus: Story = {
+export const PerspectiveAndFocus = meta.story({
+  render: renderReplayEventSheet,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const page = within(canvasElement.ownerDocument.body)
@@ -113,5 +111,5 @@ export const PerspectiveAndFocus: Story = {
     await userEvent.click(trigger)
     await expect(await page.findByRole('dialog', { name: '戰局紀錄' })).toBeVisible()
   },
-}
+})
 

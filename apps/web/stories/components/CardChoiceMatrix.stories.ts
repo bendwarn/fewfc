@@ -1,8 +1,8 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CardChoiceMatrix from '~/components/CardChoiceMatrix.vue'
 import { exampleCards } from '../fixtures/components'
 
-const meta = {
+const meta = preview.meta({
   title: '對局/卡牌組合選擇',
   component: CardChoiceMatrix,
   tags: ['autodocs'],
@@ -13,11 +13,8 @@ const meta = {
     actionLabel: '選擇',
     maximum: 1,
   },
-} satisfies Meta<typeof CardChoiceMatrix>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const SingleCard: Story = {}
-export const MultiSelect: Story = { args: { mode: 'toggle', maximum: 2, selectedCards: [1] } }
-export const ReadOnly: Story = { args: { readonly: true, selectedCards: [1] } }
+export const SingleCard = meta.story()
+export const MultiSelect = meta.story({ args: { mode: 'toggle', maximum: 2, selectedCards: [1] } })
+export const ReadOnly = meta.story({ args: { readonly: true, selectedCards: [1] } })

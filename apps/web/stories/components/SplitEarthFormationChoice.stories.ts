@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import SplitEarthFormationChoice from '~/components/SplitEarthFormationChoice.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '對局/分土成陣選擇',
   component: SplitEarthFormationChoice,
   tags: ['autodocs'],
@@ -12,10 +12,7 @@ const meta = {
     ],
     disabled: false,
   },
-} satisfies Meta<typeof SplitEarthFormationChoice>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const SelectFormation: Story = {}
-export const Disabled: Story = { args: { disabled: true } }
+export const SelectFormation = meta.story()
+export const Disabled = meta.story({ args: { disabled: true } })

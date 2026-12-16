@@ -1,17 +1,14 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import DiscardPileControl from '~/components/DiscardPileControl.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '對局/棄牌區控制',
   component: DiscardPileControl,
   args: { owner: null, count: 4, deckCount: 37, unavailable: false, open: true, onToggle: fn() },
-} satisfies Meta<typeof DiscardPileControl>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const SharedPileWithLastDiscard: Story = {
+export const SharedPileWithLastDiscard = meta.story({
   args: { featuredCard: { id: 18, label: '火 3 級', element: 'Fire', level: 3, secretStrategies: [] } },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -21,9 +18,9 @@ export const SharedPileWithLastDiscard: Story = {
     await userEvent.click(trigger)
     await expect(args.onToggle).toHaveBeenCalledTimes(1)
   },
-}
+})
 
-export const UnavailablePile: Story = {
+export const UnavailablePile = meta.story({
   args: { count: 0, deckCount: 45, unavailable: true, open: false, featuredCard: undefined },
   play: async ({ canvasElement, args }) => {
     const trigger = within(canvasElement).getByRole('button', { name: '查看共用棄牌詳情。目前棄牌 0 張，牌庫 45 張' })
@@ -33,9 +30,9 @@ export const UnavailablePile: Story = {
     await userEvent.click(trigger)
     await expect(args.onToggle).not.toHaveBeenCalled()
   },
-}
+})
 
-export const PlayerPileWithoutPreview: Story = {
+export const PlayerPileWithoutPreview = meta.story({
   args: { owner: 'p1', ownerLabel: '甲', count: 2, deckCount: 18, unavailable: false, open: false, featuredCard: undefined },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -46,9 +43,9 @@ export const PlayerPileWithoutPreview: Story = {
     await userEvent.click(trigger)
     await expect(args.onToggle).toHaveBeenCalledTimes(1)
   },
-}
+})
 
-export const HistoricalPreviewOnUnavailablePile: Story = {
+export const HistoricalPreviewOnUnavailablePile = meta.story({
   args: {
     count: 0, deckCount: 45, unavailable: true, open: false,
     featuredCard: { id: 18, label: '火 3 級', element: 'Fire', level: 3, secretStrategies: [] },
@@ -61,4 +58,4 @@ export const HistoricalPreviewOnUnavailablePile: Story = {
     await userEvent.click(trigger)
     await expect(args.onToggle).not.toHaveBeenCalled()
   },
-}
+})

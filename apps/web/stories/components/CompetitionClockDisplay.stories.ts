@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import CompetitionClockDisplay from '~/components/CompetitionClockDisplay.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/對局時計',
   component: CompetitionClockDisplay,
   tags: ['autodocs'],
@@ -13,10 +13,7 @@ const meta = {
     sessionUserId: null,
     memberUserId: null,
   },
-} satisfies Meta<typeof CompetitionClockDisplay>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const OrdinaryGame: Story = {}
-export const SignInRequired: Story = { args: { mode: { kind: 'competition', context: { competitionId: 'cup-demo', matchId: 'match-demo', gameNumber: 1 } }, roomGameId: 'game-demo' } }
+export const OrdinaryGame = meta.story()
+export const SignInRequired = meta.story({ args: { mode: { kind: 'competition', context: { competitionId: 'cup-demo', matchId: 'match-demo', gameNumber: 1 } }, roomGameId: 'game-demo' } })

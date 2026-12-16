@@ -8,6 +8,9 @@ if (!['development', 'staging', 'production'].includes(appEnvironment ?? '')) {
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
+  modules: ['@nuxtjs/storybook'],
+  // Nuxt 預設略過 story 檔，內嵌的 Storybook 需要掃描它們才能註冊 mockNuxtImport。
+  ignore: ['!stories/**/*.stories.{ts,tsx}'],
   compatibilityDate: '2026-07-26',
   css: ['~/assets/css/main.css'],
   app: {

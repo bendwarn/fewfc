@@ -1,4 +1,4 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import { onBeforeUnmount, type Component } from 'vue'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import BattlefieldStoryScreen from './BattlefieldStoryScreen.vue'
@@ -153,7 +153,7 @@ function themeDecorator(theme: 'light' | 'dark') {
 const darkThemeDecorator = themeDecorator('dark')
 const lightThemeDecorator = themeDecorator('light')
 
-const meta = {
+const meta = preview.meta({
   title: '對局/完整戰場畫面',
   component: BattlefieldStoryScreen,
   tags: ['battlefield'],
@@ -164,14 +164,11 @@ const meta = {
     anchorPlayer: 'alice',
     mode: 'live',
   },
-} satisfies Meta<typeof BattlefieldStoryScreen>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
+export const FourPlayerLive = meta.story()
 
-export const FourPlayerLive: Story = {}
-
-export const CurrentPlayerExpanded: Story = {
+export const CurrentPlayerExpanded = meta.story({
   args: { state: currentPlayerExpandedState() },
   play: async ({ canvasElement }) => {
     const bob = canvasElement.querySelector<HTMLElement>('.seat-top[aria-label*="小華"]')
@@ -182,9 +179,9 @@ export const CurrentPlayerExpanded: Story = {
     await new Promise(resolve => window.setTimeout(resolve, 260))
     await expect(bob.getBoundingClientRect().width).toBeGreaterThan(carol.getBoundingClientRect().width)
   },
-}
+})
 
-export const OffTurnDecision: Story = {
+export const OffTurnDecision = meta.story({
   args: {
     state: choiceRequiredState('dave'),
   },
@@ -203,9 +200,9 @@ export const OffTurnDecision: Story = {
       .map(seat => seat.getAttribute('aria-label')?.split('，')[0])
     await expect(order).toEqual(['小華', '小美', '小安'])
   },
-}
+})
 
-export const FourPlayerSharedDiscard: Story = {
+export const FourPlayerSharedDiscard = meta.story({
   args: { state: fourPlayerSharedDiscardState() },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -216,9 +213,9 @@ export const FourPlayerSharedDiscard: Story = {
     const woodRow = within(detail).getByRole('row', { name: /^木 / })
     await expect(within(woodRow).getAllByRole('cell')[0]).toHaveTextContent('1')
   },
-}
+})
 
-export const FourPlayerPersonalDiscardPiles: Story = {
+export const FourPlayerPersonalDiscardPiles = meta.story({
   args: { state: fourPlayerPersonalDiscardState() },
   tags: ['ui-migration'],
   play: async ({ canvasElement }) => {
@@ -257,52 +254,52 @@ export const FourPlayerPersonalDiscardPiles: Story = {
       await expect(trigger).toHaveFocus()
     }
   },
-}
+})
 
-export const FourPlayerObserver: Story = {
+export const FourPlayerObserver = meta.story({
   args: { state: fourPlayerLiveState(), anchorPlayer: null },
-}
+})
 
-export const FourPlayerReplay: Story = {
+export const FourPlayerReplay = meta.story({
   args: { state: fourPlayerLiveState(), anchorPlayer: 'carol', mode: 'replay' },
-}
+})
 
-export const TwoPlayerNoEnvironment: Story = {
+export const TwoPlayerNoEnvironment = meta.story({
   args: { state: twoPlayerState, anchorPlayer: 'alice' },
-}
+})
 
-export const DarkFourPlayer: Story = {
+export const DarkFourPlayer = meta.story({
   args: { state: fourPlayerLiveState() },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const WoodTwoPlayerVisual: Story = {
+export const WoodTwoPlayerVisual = meta.story({
   args: { state: woodVisualState() },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const WoodFourPlayerVisual: Story = {
+export const WoodFourPlayerVisual = meta.story({
   args: { state: woodVisualState({ fourPlayers: true }) },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const LongHandVisual: Story = {
+export const LongHandVisual = meta.story({
   args: {
     state: woodVisualState({ fourPlayers: true, handCount: 10 }),
     displayNames: { ...displayNames, alice: '名字很長的五行旅人', bob: '另一位名字很長的旅人' },
   },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const DesktopRevealHeader: Story = {
+export const DesktopRevealHeader = meta.story({
   args: { state: woodVisualState(), showSiteHeader: true },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const TwoPlayerAlwaysExpanded: Story = {
+export const TwoPlayerAlwaysExpanded = meta.story({
   args: { state: woodVisualState(), showMotionDemo: true },
   decorators: [darkThemeDecorator],
-}
+})
 
 function personalDuel() {
   const state = woodVisualState({ opponentCount: 5 })
@@ -319,10 +316,10 @@ retrievedDiscard.playerDecks.find(deck => deck.player === 'bob')!.cards = {
   kind: 'partiallyKnown',
   cards: [exampleCards[0]!, ...Array<null>(24).fill(null)],
 }
-export const TwoPlayerFullOpponentHand: Story = {
+export const TwoPlayerFullOpponentHand = meta.story({
   args: { state: retrievedDiscard },
   decorators: [darkThemeDecorator],
-}
+})
 
 const clearWind = personalDuel()
 clearWind.enabledRuleModules.push('star', 'five-directions-legend', 'hero-schools', 'confluence-generation')
@@ -331,10 +328,10 @@ clearWind.professions = [{ player: 'bob', id: 'confluence:clear-wind-envoy', nam
 clearWind.pendingChoice = { visibility: 'hidden', player: 'bob', reason: { type: 'clearWindTenThousandMiles' } }
 clearWind.hands.find(hand => hand.player === 'bob')!.cards = { kind: 'hidden', count: 1 }
 clearWind.playerDecks.find(deck => deck.player === 'bob')!.cards = { kind: 'hidden', count: 24 - 10 }
-export const TwoPlayerClearWindChoice: Story = {
+export const TwoPlayerClearWindChoice = meta.story({
   args: { state: clearWind },
   decorators: [darkThemeDecorator],
-}
+})
 
 const expandedOpponent = woodVisualState({ fourPlayers: true, opponentCount: 5 })
 expandedOpponent.currentPlayer = 'bob'
@@ -344,21 +341,21 @@ expandedOpponent.teamStars = [{ team: 'moon', star: 'Metal' }]
 expandedOpponent.starHistories = [{ player: 'bob', stars: ['Fire', 'Earth', 'Metal'] }]
 expandedOpponent.spirits = [{ player: 'bob', spirit: 'Fire', power: 2 }]
 expandedOpponent.pouches = [{ owner: 'bob', card: null }]
-export const ExpandedOpponentHand: Story = {
+export const ExpandedOpponentHand = meta.story({
   args: { state: expandedOpponent, showMotionDemo: true },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const LightMetalVisual: Story = {
+export const LightMetalVisual = meta.story({
   args: { state: { ...woodVisualState(), environment: 'Metal' } },
-}
+})
 
-export const FireSpiritSplendor: Story = {
+export const FireSpiritSplendor = meta.story({
   args: { state: fireSpiritState, showSplendorMenu: true },
   decorators: [darkThemeDecorator],
-}
+})
 
-export const MotionAcceptance: Story = {
+export const MotionAcceptance = meta.story({
   args: { state: motionAcceptanceState, showMotionDemo: true },
   decorators: [darkThemeDecorator],
   play: async ({ canvasElement }) => {
@@ -447,9 +444,9 @@ export const MotionAcceptance: Story = {
     await new Promise(resolve => window.setTimeout(resolve, 550))
     await userEvent.click(canvas.getByRole('button', { name: '重設出牌預覽' }))
   },
-}
+})
 
-export const ResponseNeededWhileReading: Story = {
+export const ResponseNeededWhileReading = meta.story({
   args: { state: fourPlayerSharedDiscardState(), showMotionDemo: true },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -464,9 +461,9 @@ export const ResponseNeededWhileReading: Story = {
       expect(within(detail).getByRole('button', { name: /前往選擇/ })).toBeVisible()
     })
   },
-}
+})
 
-export const ThemeAcceptance: Story = {
+export const ThemeAcceptance = meta.story({
   args: { state: fourPlayerLiveState() },
   play: async ({ canvasElement }) => {
     const root = canvasElement.ownerDocument.documentElement
@@ -496,9 +493,9 @@ export const ThemeAcceptance: Story = {
       else delete root.dataset.theme
     }
   },
-}
+})
 
-export const TerminalVictory: Story = {
+export const TerminalVictory = meta.story({
   args: { state: createConclusionState(), showSiteHeader: true },
   decorators: [lightThemeDecorator],
   play: async ({ canvasElement }) => {
@@ -511,12 +508,12 @@ export const TerminalVictory: Story = {
     await expect(canvasElement.querySelector('.action-dock-slot')).toBeNull()
     await expect(result.getByRole('button', { name: '返回房間' })).toBeVisible()
   },
-}
-export const TerminalVictoryDark: Story = { args: { state: createConclusionState(), showSiteHeader: true }, decorators: [darkThemeDecorator] }
-export const TerminalDraw: Story = { args: { state: createConclusionState('draw', true) }, decorators: [lightThemeDecorator] }
-export const TerminalDirectVictory: Story = { args: { state: createConclusionState('direct'), competition: true }, decorators: [darkThemeDecorator] }
-export const TerminalAutomatic: Story = { args: { state: createConclusionState('automatic') }, decorators: [lightThemeDecorator] }
-export const TerminalDiscardRetrieval: Story = { args: { state: createConclusionState('retrieval') }, decorators: [darkThemeDecorator] }
-export const TerminalWithoutResolution: Story = { args: { state: createConclusionState('no-resolution') }, decorators: [lightThemeDecorator] }
-export const TerminalObserver: Story = { args: { state: createConclusionState('hidden', true), anchorPlayer: null }, decorators: [darkThemeDecorator] }
-export const TerminalReplay: Story = { args: { state: createConclusionState('victory', true), mode: 'replay', anchorPlayer: 'bob' }, decorators: [darkThemeDecorator] }
+})
+export const TerminalVictoryDark = meta.story({ args: { state: createConclusionState(), showSiteHeader: true }, decorators: [darkThemeDecorator] })
+export const TerminalDraw = meta.story({ args: { state: createConclusionState('draw', true) }, decorators: [lightThemeDecorator] })
+export const TerminalDirectVictory = meta.story({ args: { state: createConclusionState('direct'), competition: true }, decorators: [darkThemeDecorator] })
+export const TerminalAutomatic = meta.story({ args: { state: createConclusionState('automatic') }, decorators: [lightThemeDecorator] })
+export const TerminalDiscardRetrieval = meta.story({ args: { state: createConclusionState('retrieval') }, decorators: [darkThemeDecorator] })
+export const TerminalWithoutResolution = meta.story({ args: { state: createConclusionState('no-resolution') }, decorators: [lightThemeDecorator] })
+export const TerminalObserver = meta.story({ args: { state: createConclusionState('hidden', true), anchorPlayer: null }, decorators: [darkThemeDecorator] })
+export const TerminalReplay = meta.story({ args: { state: createConclusionState('victory', true), mode: 'replay', anchorPlayer: 'bob' }, decorators: [darkThemeDecorator] })

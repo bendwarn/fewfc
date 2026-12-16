@@ -1,0 +1,10 @@
+{
+  "extends": "../.nuxt/tsconfig.app.json",
+  "include": [
+    "../.nuxt/nuxt.d.ts",
+    "./**/*.stories.ts",
+    "./**/*.stories.tsx",
+    "../.storybook/main.ts",
+    "../.storybook/preview.ts"
+  ]
+}

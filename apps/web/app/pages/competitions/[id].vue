@@ -326,7 +326,6 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import CompetitionReview from '~/components/CompetitionReview.vue'
 import CompetitionRefereeDesk from '~/components/CompetitionRefereeDesk.vue'
 import CompetitionRoundPublication from '~/components/CompetitionRoundPublication.vue'

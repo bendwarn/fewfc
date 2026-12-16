@@ -1,51 +1,55 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import PlayerShell from '~/components/PlayerShell.vue'
 import RoomPage from '~/pages/rooms/[gameId].vue'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
-import { configurePage } from '../../.storybook/mocks/page-runtime'
-import { configureRoom, releaseRoomQuery, roomQueryMode } from '../../.storybook/mocks/room-runtime'
+import { mockNuxtImport } from '@storybook-vue/nuxt'
+import { provide } from 'vue'
+import { usePlayerNotifications, usePlayerSession } from '#imports'
+import { playerNotificationsKey } from '~/lib/player-notifications-context'
+import { configureRoom, releaseRoomQuery, roomQueryMode, useRealtimeSocket } from '../../.storybook/mocks/room-runtime'
 import { createRoomPageFixture, type RoomPageScenario } from '../fixtures/room-page'
 
-const meta = {
-  title: '頁面/正式房間', component: RoomPage, tags: ['ui-migration'], parameters: { layout: 'fullscreen' },
-} satisfies Meta<typeof RoomPage>
-export default meta
-type Story = StoryObj<typeof meta>
+const meta = preview.meta({
+  title: '頁面/正式房間', component: RoomPage, tags: ['ui-migration'],
+  beforeEach() {
+    mockNuxtImport('useRealtimeSocket', () => useRealtimeSocket)
+  },
+  parameters: { layout: 'fullscreen', nuxt: { route: '/rooms/story-room' } },
+})
 
-function room(scenario: RoomPageScenario): Story {
-  return {
-    render: () => ({
-      components: { RoomPage, PlayerShell },
-      setup() {
-        const userId = scenario === 'guest-waiting' ? 'bob' : scenario === 'observer-waiting' ? 'watcher-0' : 'player-story'
-        configurePage({ userId, path: '/rooms/story-room', params: { gameId: 'story-room' }, fetch: url => { throw new Error(`房間故事不應送出 HTTP：${url}`) } })
-        const { response, offeredActions } = createRoomPageFixture(scenario)
-        configureRoom(response, offeredActions)
-      },
-      template: scenario.endsWith('-waiting')
-        ? '<PlayerShell display-name="小明" connection-state="connected" :notifications="[]"><RoomPage /></PlayerShell>'
-        : '<div style="display:flex;height:100dvh"><RoomPage /></div>',
-    }),
-  }
+function room(scenario: RoomPageScenario) {
+  return () => ({
+    components: { RoomPage, PlayerShell },
+    setup() {
+      const userId = scenario === 'guest-waiting' ? 'bob' : scenario === 'observer-waiting' ? 'watcher-0' : 'player-story'
+      usePlayerSession().setUser({ id: userId, name: '小明' })
+      provide(playerNotificationsKey, usePlayerNotifications())
+      const { response, offeredActions } = createRoomPageFixture(scenario)
+      configureRoom(response, offeredActions)
+    },
+    template: scenario.endsWith('-waiting')
+      ? '<PlayerShell display-name="小明" connection-state="connected" :notifications="[]"><RoomPage /></PlayerShell>'
+      : '<div style="display:flex;height:100dvh"><RoomPage /></div>',
+  })
 }
 
-export const Actions = room('actions')
-export const Discard = room('discard')
-export const InitialPouch = room('initial-pouch')
-export const Chain = room('chain')
-export const CardChoice = room('card-choice')
-export const WaitingChoice = room('waiting-choice')
-export const PouchAbility = room('pouch-ability')
-export const FullWaiting = room('full-waiting')
-export const GuestWaiting = room('guest-waiting')
-export const ObserverWaiting = room('observer-waiting')
-export const TimedWaiting = room('timed-waiting')
-export const TimedPreparation = room('timed-preparation')
-export const TimedPlaying = room('timed-playing')
-export const NamedComputer = room('named-computer')
+export const Actions = meta.story({ render: room('actions') })
+export const Discard = meta.story({ render: room('discard') })
+export const InitialPouch = meta.story({ render: room('initial-pouch') })
+export const Chain = meta.story({ render: room('chain') })
+export const CardChoice = meta.story({ render: room('card-choice') })
+export const WaitingChoice = meta.story({ render: room('waiting-choice') })
+export const PouchAbility = meta.story({ render: room('pouch-ability') })
+export const FullWaiting = meta.story({ render: room('full-waiting') })
+export const GuestWaiting = meta.story({ render: room('guest-waiting') })
+export const ObserverWaiting = meta.story({ render: room('observer-waiting') })
+export const TimedWaiting = meta.story({ render: room('timed-waiting') })
+export const TimedPreparation = meta.story({ render: room('timed-preparation') })
+export const TimedPlaying = meta.story({ render: room('timed-playing') })
+export const NamedComputer = meta.story({ render: room('named-computer') })
 
-export const ActionQueryStates: Story = {
-  ...room('actions'),
+export const ActionQueryStates = meta.story({
+  render: room('actions'),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const card = await canvas.findByRole('button', { name: '火 3' })
@@ -72,4 +76,4 @@ export const ActionQueryStates: Story = {
       roomQueryMode.value = 'normal'
     }
   },
-}
+})

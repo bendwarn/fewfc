@@ -1,9 +1,9 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import RuleModuleSettings from '~/components/RuleModuleSettings.vue'
 import { allRuleModulesEnabled, ruleModuleCatalog } from '../fixtures/rule-modules'
 
-const meta = {
+const meta = preview.meta({
   title: '遊戲設定/規則模組',
   component: RuleModuleSettings,
   args: {
@@ -12,12 +12,9 @@ const meta = {
     isOwner: true,
     'onUpdate:enabledRuleModules': fn(),
   },
-} satisfies Meta<typeof RuleModuleSettings>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const OwnerChangesDependencies: Story = {
+export const OwnerChangesDependencies = meta.story({
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     const spirit = canvas.getByRole('checkbox', { name: '精靈' })
@@ -27,13 +24,13 @@ export const OwnerChangesDependencies: Story = {
       'discard-retrieval', 'personal-deck', 'five-directions-legend', 'star', 'hero-schools',
     ])
   },
-}
+})
 
-export const ReadOnlyForNonOwner: Story = {
+export const ReadOnlyForNonOwner = meta.story({
   args: { enabledRuleModules: ['star', 'five-directions-legend', 'hero-schools', 'spirit'], isOwner: false },
   play: async ({ canvasElement }) => {
     const spirit = within(canvasElement).getByRole('checkbox', { name: '精靈' })
     await expect(spirit).toBeChecked()
     await expect(spirit).toBeDisabled()
   },
-}
+})

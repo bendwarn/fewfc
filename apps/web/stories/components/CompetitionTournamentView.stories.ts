@@ -1,13 +1,13 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import type { StoryContext } from '@storybook-vue/nuxt'
+import preview from '../../.storybook/preview'
 import { onBeforeUnmount } from 'vue'
 import { expect, within } from 'storybook/test'
 import CompetitionTournamentView from '~/components/CompetitionTournamentView.vue'
 import PlayerShell from '~/components/PlayerShell.vue'
-import { configurePage } from '../../.storybook/mocks/page-runtime'
 import { useColorTheme } from '../../.storybook/mocks/useColorTheme'
 import { tournamentCompletionPreview, type TournamentCompletionScenario } from '../fixtures/tournament-preview'
 
-const meta = {
+const meta = preview.meta({
   title: '競賽/目前賽程',
   component: CompetitionTournamentView,
   tags: ['autodocs', 'tournament-completion'],
@@ -21,14 +21,11 @@ const meta = {
     participantIsCaptain: false,
     participantEntryEnabled: false,
   },
-} satisfies Meta<typeof CompetitionTournamentView>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
+export const ContextLoading = meta.story()
 
-export const ContextLoading: Story = {}
-
-function tournamentStory(scenario: TournamentCompletionScenario, dark = false): Story {
+function tournamentStory(scenario: TournamentCompletionScenario, dark = false) {
   const expected = {
     pending: '賽果：尚無賽果',
     rankingTie: '同分順序待裁決',
@@ -42,11 +39,16 @@ function tournamentStory(scenario: TournamentCompletionScenario, dark = false): 
   }[scenario]
   return {
     tags: ['tournament-completion'],
-    parameters: { layout: 'fullscreen' },
+    parameters: {
+      layout: 'fullscreen' as const,
+      nuxt: {
+        route: '/competitions/competition-a',
+        endpoints: { '/api/competitions/competition-a/tournament': () => tournamentCompletionPreview(scenario) },
+      },
+    },
     render: () => ({
       components: { CompetitionTournamentView, PlayerShell },
       setup() {
-        configurePage({ path: '/competitions/competition-a', fetch: async () => tournamentCompletionPreview(scenario) })
         useColorTheme().setPreference(dark ? 'dark' : 'light')
         onBeforeUnmount(() => useColorTheme().setPreference('light'))
       },
@@ -57,7 +59,7 @@ function tournamentStory(scenario: TournamentCompletionScenario, dark = false): 
         </main>
       </PlayerShell>`,
     }),
-    play: async ({ canvasElement }) => {
+    play: async ({ canvasElement }: StoryContext) => {
       const canvas = within(canvasElement)
       await expect(await canvas.findByText(expected)).toBeVisible()
       if (scenario === 'pending') await expect(canvas.getAllByText('排名未確定')).toHaveLength(2)
@@ -74,14 +76,14 @@ function tournamentStory(scenario: TournamentCompletionScenario, dark = false): 
   }
 }
 
-export const Pending = tournamentStory('pending')
-export const RankingTie = tournamentStory('rankingTie')
-export const SingleFinalVacancy = tournamentStory('singleFinal')
-export const SingleBronzeVacancy = tournamentStory('singleBronze')
-export const SingleSemifinalVacancy = tournamentStory('singleSemifinal')
-export const DoubleFinalVacancy = tournamentStory('doubleFinal')
-export const DoubleResetVacancy = tournamentStory('doubleReset')
-export const ZeroAndOneTeam = tournamentStory('zeroAndOne')
-export const SettledThenActive = tournamentStory('laterActive')
-export const SingleFinalVacancyDark = tournamentStory('singleFinal', true)
-export const DoubleResetVacancyDark = tournamentStory('doubleReset', true)
+export const Pending = meta.story(tournamentStory('pending'))
+export const RankingTie = meta.story(tournamentStory('rankingTie'))
+export const SingleFinalVacancy = meta.story(tournamentStory('singleFinal'))
+export const SingleBronzeVacancy = meta.story(tournamentStory('singleBronze'))
+export const SingleSemifinalVacancy = meta.story(tournamentStory('singleSemifinal'))
+export const DoubleFinalVacancy = meta.story(tournamentStory('doubleFinal'))
+export const DoubleResetVacancy = meta.story(tournamentStory('doubleReset'))
+export const ZeroAndOneTeam = meta.story(tournamentStory('zeroAndOne'))
+export const SettledThenActive = meta.story(tournamentStory('laterActive'))
+export const SingleFinalVacancyDark = meta.story(tournamentStory('singleFinal', true))
+export const DoubleResetVacancyDark = meta.story(tournamentStory('doubleReset', true))

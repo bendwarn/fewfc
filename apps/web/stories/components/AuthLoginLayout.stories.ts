@@ -1,7 +1,7 @@
-import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import preview from '../../.storybook/preview'
 import AuthLayout from '~/layouts/auth.vue'
 
-const meta = {
+const meta = preview.meta({
   title: '頁面/登入版面',
   component: AuthLayout,
   parameters: { layout: 'fullscreen' },
@@ -35,9 +35,6 @@ const meta = {
       </AuthLayout>
     `,
   }),
-} satisfies Meta<typeof AuthLayout>
+})
 
-export default meta
-type Story = StoryObj<typeof meta>
-
-export const LongMethods: Story = {}
+export const LongMethods = meta.story()
