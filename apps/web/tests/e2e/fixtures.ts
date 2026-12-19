@@ -7,6 +7,7 @@ import {
   type Page,
 } from '@playwright/test'
 import type { DevelopmentScenario } from '../../shared/development-scenarios'
+import { isModuleAvailable, type RuleVersion } from '../../shared/utils/rule-versions'
 import type { RoomTimeLimit } from '../../shared/game-timing'
 import { observeRoomSocket } from './realtime-helpers'
 
@@ -140,7 +141,7 @@ function gameIdFromResponse(body: { gameId?: unknown }, operation: string): stri
  */
 export type FastTwoPlayerGameOptions = {
   roomName?: string
-  ruleVersion?: '5.16' | '5.17'
+  ruleVersion?: RuleVersion
   enabledRuleModules?: readonly string[]
   disabledRuleModules?: readonly string[]
   activeMatch?: boolean
@@ -188,6 +189,7 @@ const defaultFastTwoPlayerRuleModules = [
   'star',
   'hero-schools',
   'spirit',
+  'super-dual-schools',
   'jianghu',
   'confluence-generation',
   'dark-glimmer',
@@ -197,6 +199,7 @@ const defaultFastTwoPlayerRuleModules = [
 
 const fastRuleModuleDependencies: Readonly<Record<string, readonly string[]>> = {
   spirit: ['star', 'five-directions-legend', 'hero-schools'],
+  'super-dual-schools': ['star', 'five-directions-legend', 'hero-schools'],
   jianghu: ['star', 'five-directions-legend', 'hero-schools'],
   'confluence-generation': ['star', 'five-directions-legend', 'hero-schools'],
   'dark-glimmer': ['spirit'],
@@ -207,11 +210,11 @@ const fastRuleModuleDependencies: Readonly<Record<string, readonly string[]>> = 
 
 function defaultFastRuleModules(
   disabledRuleModules: readonly string[],
-  ruleVersion: '5.16' | '5.17' = '5.16',
+  ruleVersion: RuleVersion = '5.16',
 ): string[] {
   let enabled = defaultFastTwoPlayerRuleModules.filter(module => (
     !disabledRuleModules.includes(module)
-    && (ruleVersion === '5.16' || (module !== 'echo' && module !== 'tribulation'))
+    && isModuleAvailable(module, ruleVersion)
   ))
   let changed = true
 

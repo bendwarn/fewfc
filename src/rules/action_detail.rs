@@ -4,7 +4,7 @@
 //! 與 `spirit` 提供）。此模組是唯一將這些條款接到合法已提供行動並排序的
 //! 位置。行動識別仍保留在已提供行動上，空的補充內容也是合法的。
 
-use crate::domain::{SecretStrategy, SpiritSkill};
+use crate::domain::{GameState, PlayerId, RuleVersion, SecretStrategy, SpiritSkill};
 
 use super::{
     ActionAttackCategory, ActionCost, ActionTarget, ConsequenceCertainty, EffectAmount,
@@ -13,19 +13,26 @@ use super::{
 };
 
 pub(crate) fn attach_to_actions(
+    state: &GameState,
+    player: &PlayerId,
     registry: &FormationRegistry,
     actions: Vec<PlayableAction>,
 ) -> Vec<PlayableAction> {
     actions
         .into_iter()
-        .map(|action| attach_to_action(registry, action))
+        .map(|action| attach_to_action(state, player, registry, action))
         .collect()
 }
 
-fn attach_to_action(registry: &FormationRegistry, mut action: PlayableAction) -> PlayableAction {
+fn attach_to_action(
+    state: &GameState,
+    player: &PlayerId,
+    registry: &FormationRegistry,
+    mut action: PlayableAction,
+) -> PlayableAction {
     match &mut action {
         PlayableAction::PerformFormation(candidate) => {
-            candidate.detail = formation_detail(registry, candidate)
+            candidate.detail = formation_detail(state, player, registry, candidate)
         }
         PlayableAction::ChangeProfession(candidate) => {
             candidate.detail = profession_change_detail()
@@ -42,6 +49,8 @@ fn attach_to_action(registry: &FormationRegistry, mut action: PlayableAction) ->
 }
 
 fn formation_detail(
+    state: &GameState,
+    player: &PlayerId,
     registry: &FormationRegistry,
     candidate: &FormationCandidate,
 ) -> PlayerFacingActionDetail {
@@ -64,14 +73,22 @@ fn formation_detail(
                     super::AttackCategory::Physical => ActionAttackCategory::Physical,
                     super::AttackCategory::Special => ActionAttackCategory::Special,
                 },
-                points: point_amount(&plan.point_formula),
+                points: super::dual::modified_points(state, player, &candidate.formation_id)
+                    .map(|value| EffectAmount::Fixed { value })
+                    .unwrap_or_else(|| point_amount(&plan.point_formula)),
             },
         }),
         super::EffectPlan::ActiveSpell(plan) => {
             consequences.push(RuleConsequence::ImmediateEffect {
                 certainty: ConsequenceCertainty::Guaranteed,
                 effect: ImmediateEffect::ResolveFormationEffect {
-                    effect: plan.player_facing_effect,
+                    effect: if candidate.formation_id == "generating-formation"
+                        && super::dual::active(state, player, super::dual::SHADOW_SEEKER)
+                    {
+                        super::FormationEffect::ReverseGeneration
+                    } else {
+                        plan.player_facing_effect
+                    },
                 },
             })
         }
@@ -85,6 +102,46 @@ fn formation_detail(
         }
     }
 
+    if state.rule_version == RuleVersion::Test {
+        use super::{FormationEffect, dual, jianghu};
+        let supplement = match candidate.formation_id.as_str() {
+            dual::SKYFALL => Some(FormationEffect::Skyfall),
+            dual::SWORD => Some(FormationEffect::PhantomSwordProtection),
+            jianghu::WATER_DOTTING_FAN => Some(FormationEffect::WaterDottingFan {
+                threshold: if state
+                    .profession_for(player)
+                    .is_some_and(|p| p.as_str() == jianghu::BOOK_IMMORTAL_ID)
+                {
+                    3
+                } else {
+                    4
+                },
+            }),
+            jianghu::WIND_RIDING_FAN => Some(FormationEffect::WindRidingFan),
+            jianghu::FAN_BEYOND_HEAVEN => {
+                consequences.push(RuleConsequence::DelayedEffect {
+                    certainty: ConsequenceCertainty::Scheduled,
+                    timing: super::DelayedTiming::PreviousPlayerActionEnd,
+                    effect: super::DelayedEffect::FanBeyondHeaven,
+                });
+                None
+            }
+            _ => None,
+        };
+        if let Some(effect) = supplement {
+            consequences.push(RuleConsequence::ImmediateEffect {
+                certainty: if matches!(
+                    effect,
+                    FormationEffect::WaterDottingFan { .. } | FormationEffect::WindRidingFan
+                ) {
+                    ConsequenceCertainty::Conditional
+                } else {
+                    ConsequenceCertainty::Guaranteed
+                },
+                effect: ImmediateEffect::ResolveFormationEffect { effect },
+            });
+        }
+    }
     append_formation_specific_consequences(&mut consequences, &candidate.formation_id);
     PlayerFacingActionDetail::composed(consequences)
 }
@@ -354,8 +411,13 @@ mod tests {
             )
             .expect("official default configuration must be valid");
         let pending = PlayerFacingActionDetail::pending_composition();
-        let registry = crate::rules::official_formation_registry(&setup.enabled_rule_modules);
+        let registry = crate::rules::official_formation_registry(
+            setup.rule_version,
+            &setup.enabled_rule_modules,
+        );
         let actions = attach_to_actions(
+            &GameState::from_setup(&setup),
+            &alice,
             &registry,
             vec![
                 PlayableAction::PerformFormation(FormationCandidate {

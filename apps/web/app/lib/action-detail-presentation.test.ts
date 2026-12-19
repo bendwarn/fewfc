@@ -18,6 +18,8 @@ import {
 } from './action-detail-presentation'
 
 const everyConsequence: RuleConsequence[] = [
+  { type: 'delayedEffect', timing: 'previousPlayerActionEnd', effect: 'fanBeyondHeaven', certainty: 'scheduled' },
+  { type: 'immediateEffect', certainty: 'guaranteed', effect: { type: 'activateProfessionAbility', effect: { type: 'prepareBacklight' } } },
   { type: 'cost', certainty: 'guaranteed', cost: { type: 'discardSelectedCards' } },
   { type: 'cost', certainty: 'guaranteed', cost: { type: 'spendSpiritPower', amount: 2 } },
   { type: 'cost', certainty: 'guaranteed', cost: { type: 'loseHp', amount: 6 } },
@@ -28,12 +30,13 @@ const everyConsequence: RuleConsequence[] = [
   { type: 'immediateEffect', certainty: 'guaranteed', effect: { type: 'attack', target: 'selfTeam', category: 'special', points: { type: 'formula', formula: { type: 'levelSumTimes', multiplier: 3 } } } },
   { type: 'immediateEffect', certainty: 'guaranteed', effect: { type: 'attack', target: 'allPlayers', category: 'special', points: { type: 'formula', formula: { type: 'targetHandCountTimes', multiplier: 15 } } } },
   { type: 'immediateEffect', certainty: 'guaranteed', effect: { type: 'attack', target: 'eachTeam', category: 'special', points: { type: 'formula', formula: { type: 'elementProductTimes', element: 'Fire', multiplier: 5 } } } },
-  ...(['coverCounter', 'copyPreviousTurnFormation', 'recoverHp', 'reduceShield', 'inspectHand', 'createShield', 'returnTeamHp', 'drawCards', 'swapTeamHp', 'summonSpirit', 'clearEnvironment', 'halvePreviousTeamHp', 'performResidualAndSelectedResonance', 'performAllFiveResonanceEffects', 'gainDivineCalculationProtection', 'changeEnvironment', 'breakProfession', 'limitedUseRecovery', 'resolveMelodyMainEffect', 'beginChainChoice', 'shatterSpirits', 'breakStars', 'damageEachTeamBy15', 'applyGaleRain', 'reduceEveryShieldBy20', 'attackIncreasesTo80IfShieldReduced', 'chooseEnvironmentAndRequireMatchingCardOrRevealHand', 'revealTopEightDiscardLevelThreeOrHigherThenShuffle', 'transferEnvironmentToUsedElement'] as const)
+  ...(['shadowBind', 'skyfall', 'phantomSwordProtection', 'reverseGeneration', 'windRidingFan', 'coverCounter', 'copyPreviousTurnFormation', 'recoverHp', 'reduceShield', 'inspectHand', 'createShield', 'returnTeamHp', 'drawCards', 'swapTeamHp', 'summonSpirit', 'clearEnvironment', 'halvePreviousTeamHp', 'performResidualAndSelectedResonance', 'performAllFiveResonanceEffects', 'gainDivineCalculationProtection', 'changeEnvironment', 'breakProfession', 'limitedUseRecovery', 'resolveMelodyMainEffect', 'beginChainChoice', 'shatterSpirits', 'breakStars', 'damageEachTeamBy15', 'applyGaleRain', 'reduceEveryShieldBy20', 'attackIncreasesTo80IfShieldReduced', 'chooseEnvironmentAndRequireMatchingCardOrRevealHand', 'revealTopEightDiscardLevelThreeOrHigherThenShuffle', 'transferEnvironmentToUsedElement'] as const)
     .map(type => ({ type: 'immediateEffect', certainty: 'guaranteed', effect: { type: 'resolveFormationEffect', effect: { type } as FormationEffect } }) as const),
   ...([
     { type: 'damagePreviousTeamByLevelSumTimes', multiplier: 3 },
     { type: 'damageNextTeamAndTakeHighestLevelHandCard', damage: 20 },
     { type: 'preventOtherPlayersFromActingOrDrawing', durationTurns: 1 },
+    { type: 'waterDottingFan', threshold: 3 },
     { type: 'poisonNextPlayer', durationTurns: 1 },
     { type: 'damageNextTeamAndPoisonNextPlayer', damage: 10, durationTurns: 2 },
     { type: 'winIfNextTeamHpAtMost', hpThreshold: 40 },
@@ -106,6 +109,8 @@ test('exhaustively presents the remaining typed action-detail vocabulary', () =>
   expect(presentation).toContain('本回合將指定的一張木或火行手牌提升 2 級（最高 5 級），該牌限用於基礎規則陣法。')
   expect(presentation).toContain('隨機檢視下家 2 張手牌。')
   expect(presentation).toContain('下位玩家下次回合選擇並執行一個曲調主效果。')
+  expect(presentation).toContain('上家下回合行動結束時扣除 20 點生命。')
+  expect(presentation).toContain('若上家上回合施展 3 張以上陣法，上家下回合無法行動及抽牌。')
   expect(presentation).toContain('本局剩餘 0/1 次使用。')
 })
 

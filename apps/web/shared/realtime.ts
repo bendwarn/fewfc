@@ -1,3 +1,4 @@
+import { isRuleVersion } from './utils/rule-versions'
 import { isRoomTimeLimit, type RoomTimeLimit } from './game-timing'
 import type {
   GameRoomEntryResponse, GameRoomLobbyResponse, GameRoomRequest, GameRoomResponse,
@@ -48,7 +49,7 @@ const object = (value: unknown): value is Record<string, unknown> => (
   value !== null && typeof value === 'object' && !Array.isArray(value)
 )
 const identity = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 200
-const version = (value: unknown) => value === undefined || value === '5.16' || value === '5.17'
+const version = (value: unknown) => value === undefined || isRuleVersion(value)
 const modules = (value: unknown) => value === undefined || (Array.isArray(value) && value.length <= 100 && value.every(identity))
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key))
 

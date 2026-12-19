@@ -1,3 +1,4 @@
+import { isRuleVersion } from './utils/rule-versions'
 import type { CompetitionClockOperation } from './game-timing'
 import type { GameConclusion, GameStartKind } from './competition'
 import type { PlayerId } from '../app/types/fewfc'
@@ -519,10 +520,6 @@ function isGameStartKind(value: unknown): value is GameStartKind {
         && roundReleaseId(entry.team)
         && (entry.mainTimeRemainingMs === null
           || roundReleaseUnsignedInteger(entry.mainTimeRemainingMs, Number.MAX_SAFE_INTEGER))))
-}
-
-function isRuleVersion(value: unknown): value is RuleVersion {
-  return value === '5.16' || value === '5.17'
 }
 
 function isPlayerBinding(value: unknown): value is CompetitionGamePlayerBinding {

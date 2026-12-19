@@ -1,3 +1,4 @@
+import type { RuleVersion } from '../shared/utils/rule-versions'
 import type {
   PersonalDeckResolution,
   RulesCatalog,
@@ -64,7 +65,7 @@ export async function callPersonalDeckResolution(
 
 export async function callRuleModuleResolution(
   candidate?: string[],
-  ruleVersion: '5.16' | '5.17' = '5.17',
+  ruleVersion: RuleVersion = '5.17',
 ): Promise<{ modules: string[] }> {
   const wasm = await instance()
   return callJsonExport(wasm, { candidate, ruleVersion }, wasm.fewfc_resolve_rule_modules)

@@ -281,7 +281,8 @@ impl BaseRuleset {
                 actions.push(PlayableAction::Pass { reason });
             }
         }
-        let actions = crate::rules::action_detail::attach_to_actions(registry, actions);
+        let actions =
+            crate::rules::action_detail::attach_to_actions(state, player, registry, actions);
         Ok(actions)
     }
 
@@ -549,7 +550,14 @@ fn advance_automatic(state: &GameState) -> GameResult<Vec<GameEvent>> {
                 }
             }
         }
-        if projected.phase == Phase::TurnEnd {
+        // 測試版的飛扇在行動結束時結算，包含未行動或無法抽牌的回合。
+        let before_draw = projected.rule_version == crate::domain::RuleVersion::Test
+            && projected.phase == Phase::TurnDraw
+            && projected
+                .statuses
+                .iter()
+                .any(|s| s.kind == "JianghuFanBeyondHeaven");
+        if before_draw || projected.phase == Phase::TurnEnd {
             if turn_end_hp.is_none() {
                 turn_end_hp = Some(HpChangePlan::new(&projected)?);
             }
@@ -797,7 +805,15 @@ pub(crate) fn turn_draw_count(state: &GameState, player: &PlayerId, hand_size: u
         .get(player)
         .copied()
         .unwrap_or(0);
-    (state.base_draw + bonus).min(available_space) + 1
+    let penalty = usize::from(player_has_status(
+        state,
+        player,
+        crate::rules::dual::DRAW_PENALTY,
+    ));
+    (state.base_draw + bonus)
+        .saturating_sub(penalty)
+        .min(available_space)
+        + 1
 }
 
 fn decide_command_with_base_ruleset(

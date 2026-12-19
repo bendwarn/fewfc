@@ -622,12 +622,14 @@ fn main_effect_events(
                     GameError::Validation(ValidationError::UnknownPlayer(target.clone()))
                 })?
                 .to_vec();
-            let mut formations =
-                crate::rules::official_formation_registry(&state.enabled_rule_modules)
-                    .formations()
-                    .into_iter()
-                    .map(|formation| formation.id.clone())
-                    .collect::<Vec<_>>();
+            let mut formations = crate::rules::official_formation_registry(
+                state.rule_version,
+                &state.enabled_rule_modules,
+            )
+            .formations()
+            .into_iter()
+            .map(|formation| formation.id.clone())
+            .collect::<Vec<_>>();
             formations.sort();
             Ok(vec![
                 GameEvent::HandInspected {

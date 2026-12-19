@@ -435,11 +435,10 @@ pub(crate) fn offers(
         return Ok(Vec::new());
     }
     let selection = ValidatedAbilitySelection::new(state, player, cards)?;
-    let Some(profession) = state.profession_for(player) else {
+    let effective_ability_ids = super::ability_ids_in_effect(state, player);
+    if effective_ability_ids.is_empty() {
         return Ok(Vec::new());
-    };
-    let effective_ability_ids =
-        super::effective_ability_ids(&state.enabled_rule_modules, profession);
+    }
     let context = OfferContext {
         state,
         player,
@@ -462,7 +461,7 @@ where
     P: ActivatedAbilityProvider,
 {
     debug_validate_provider::<P>();
-    if !context.state.has_rule_module(P::MODULE_ID) {
+    if !provider_enabled(context.state, P::MODULE_ID) {
         return Ok(());
     }
     for offer in P::offers(context)? {
@@ -528,9 +527,7 @@ pub(crate) fn activate(
         declared_element,
         declared_level,
     };
-    let profession = state.profession_for(player).expect("availability checked");
-    let effective_ability_ids =
-        super::effective_ability_ids(&state.enabled_rule_modules, profession);
+    let effective_ability_ids = super::ability_ids_in_effect(state, player);
     let offer_context = OfferContext {
         state,
         player,
@@ -628,6 +625,14 @@ fn parse(id: &str) -> Option<ActivatedAbilityKind> {
     Some(first)
 }
 
+// 測試版匯流沿用青雲步的棄牌、補牌及待選流程。實際可用能力仍由版本職業表決定。
+fn provider_enabled(state: &GameState, module_id: &str) -> bool {
+    state.has_rule_module(module_id)
+        || (module_id == crate::domain::JIANGHU_MODULE_ID
+            && state.rule_version == crate::domain::RuleVersion::Test
+            && state.has_rule_module(crate::domain::CONFLUENCE_GENERATION_MODULE_ID))
+}
+
 fn ensure_available(
     state: &GameState,
     player: &PlayerId,
@@ -652,7 +657,7 @@ fn ensure_available(
             crate::rules::dark::ActivatedProvider::catalog_id(kind),
         ),
     };
-    if !state.has_rule_module(module_id) {
+    if !provider_enabled(state, module_id) {
         return if module_id == crate::domain::HERO_SCHOOLS_MODULE_ID {
             Err(GameError::Validation(ValidationError::HeroSchoolsDisabled))
         } else {
@@ -662,11 +667,7 @@ fn ensure_available(
     if crate::rules::pouch::profession_is_suppressed(state, player) {
         return unavailable(ability_id);
     }
-    let profession = state
-        .profession_for(player)
-        .ok_or_else(|| unavailable_error(ability_id))?;
-    if !super::effective_ability_ids(&state.enabled_rule_modules, profession).contains(&catalog_id)
-    {
+    if !super::ability_ids_in_effect(state, player).contains(&catalog_id) {
         return unavailable(ability_id);
     }
     Ok(())

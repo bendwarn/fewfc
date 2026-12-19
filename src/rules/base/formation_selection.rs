@@ -422,6 +422,15 @@ impl<'a> FormationSelection<'a> {
             return Vec::new();
         }
 
+        if let Some(owner) = crate::rules::dual::owner(&formation.id)
+            && self
+                .profession
+                .as_ref()
+                .map(crate::domain::ProfessionId::as_str)
+                != Some(owner)
+        {
+            return Vec::new();
+        }
         if self.profession_abilities_suppressed
             && crate::rules::profession::is_profession_granted_formation(&formation.id)
         {
@@ -563,12 +572,13 @@ impl<'a> FormationSelection<'a> {
         let Some(prepared) = &self.prepared else {
             return false;
         };
-        if crate::rules::hero::is_profession_formation(&formation.id)
-            && !crate::rules::hero::can_use_profession_formation(
-                &self.enabled_rule_modules,
-                self.profession.as_ref(),
-                &formation.id,
-            )
+        if crate::rules::dual::owner(&formation.id).is_some()
+            || crate::rules::hero::is_profession_formation(&formation.id)
+                && !crate::rules::hero::can_use_profession_formation(
+                    &self.enabled_rule_modules,
+                    self.profession.as_ref(),
+                    &formation.id,
+                )
             || crate::rules::jianghu::is_profession_formation(&formation.id)
                 && !crate::rules::jianghu::can_use_profession_formation(
                     &self.enabled_rule_modules,

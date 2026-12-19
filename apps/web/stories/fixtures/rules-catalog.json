@@ -52,6 +52,16 @@
       ]
     },
     {
+      "id": "super-dual-schools",
+      "category": "theme",
+      "defaultEnabled": true,
+      "dependencies": [
+        "star",
+        "five-directions-legend",
+        "hero-schools"
+      ]
+    },
+    {
       "id": "jianghu",
       "category": "theme",
       "defaultEnabled": true,

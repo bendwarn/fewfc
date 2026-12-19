@@ -7,6 +7,7 @@ export const RULE_MODULE_PRESENTATION = {
   'personal-deck': { label: '個人牌組' },
   'five-directions-legend': { label: '五方傳說' },
   spirit: { label: '精靈' },
+  'super-dual-schools': { label: '超級雙學派' },
   jianghu: { label: '江湖' },
   'confluence-generation': { label: '匯流世代' },
   'dark-glimmer': { label: '黑暗微光' },

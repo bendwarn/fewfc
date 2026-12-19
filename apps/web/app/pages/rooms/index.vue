@@ -30,7 +30,7 @@
 <script setup lang="ts">
 import LobbyScreen from '~/components/LobbyScreen.vue'
 import type { LobbyRoomListItem } from '~/lib/lobby-presentation'
-import { modulesForVersion } from '#shared/utils/rule-versions'
+import { modulesForVersion, type RuleVersion } from '#shared/utils/rule-versions'
 import type { GameRoomLobbyItem } from '#shared/game-room'
 import type { RoomTimeLimit } from '#shared/game-timing'
 import { presentApiError } from '~/lib/api-error-presentation'
@@ -44,7 +44,7 @@ const session = usePlayerSession()
 const notifications = useLayoutNotifications()
 const rulesCatalog = useRulesCatalog()
 const roomSettingsOpen = ref(false)
-const roomRuleVersion = ref<'5.16' | '5.17'>('5.17')
+const roomRuleVersion = ref<RuleVersion>('5.17')
 const lobbyScreen = ref<InstanceType<typeof LobbyScreen> | null>(null)
 const roomName = ref('')
 const roomMode = ref<'duel' | 'team'>('duel')

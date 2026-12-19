@@ -28,7 +28,7 @@ test('version-filtered UI catalog matches the built Rust version resolver', asyn
   for (const module of catalog.ruleModules) {
     expect(presentationForRuleModule(module.id).label).not.toBe('其他規則')
   }
-  for (const ruleVersion of ['5.16', '5.17'] as const) {
+  for (const ruleVersion of ['5.16', '5.17', '測試'] as const) {
     const input = new TextEncoder().encode(JSON.stringify({ ruleVersion }))
     const pointer = wasm.fewfc_alloc(input.length)
     new Uint8Array(wasm.memory.buffer).set(input, pointer)
@@ -38,7 +38,9 @@ test('version-filtered UI catalog matches the built Rust version resolver', asyn
     const expected = modulesForVersion(catalog.ruleModules, ruleVersion)
       .filter(module => module.defaultEnabled).map(module => module.id)
     expect(result.modules).toEqual(expected)
-    expect(result.modules.includes('totem-formation')).toBe(ruleVersion === '5.17')
+    expect(result.modules.includes('totem-formation')).toBe(ruleVersion !== '5.16')
+    expect(result.modules.includes('super-dual-schools')).toBe(ruleVersion === '測試')
+    expect(result.modules.includes('jianghu')).toBe(ruleVersion !== '測試')
     expect(result.modules.includes('echo')).toBe(ruleVersion === '5.16')
     expect(result.modules.includes('tribulation')).toBe(ruleVersion === '5.16')
   }

@@ -1,3 +1,4 @@
+import { isRuleVersion } from '../../shared/utils/rule-versions'
 import type { ReviewScope, ReviewDesk, ReviewInput, ReviewPreview, ReviewCommand, ReviewRecord } from '../../shared/competition-review'
 import { createError, type H3Event } from 'h3'
 import type {
@@ -1060,7 +1061,7 @@ export function buildCompetitionAnnouncement(
   rejectUnknownAnnouncementFields(body)
 
   const ruleVersion = body.ruleVersion
-  if (ruleVersion !== '5.16' && ruleVersion !== '5.17') {
+  if (!isRuleVersion(ruleVersion)) {
     throw badRequest('ruleVersion 必須是有效的規則版本。')
   }
   const ruleset = nonEmptyString(body.ruleset)

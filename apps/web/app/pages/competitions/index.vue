@@ -342,7 +342,7 @@ import type { CompetitionAnnouncementStageDraft } from '#shared/competition-anno
 import type { SwissTieBreaker } from '#shared/competition'
 import type { CompetitionCreateAcknowledgement } from '#shared/competition-room'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
-import { modulesForVersion } from '#shared/utils/rule-versions'
+import { modulesForVersion, RULE_VERSIONS } from '#shared/utils/rule-versions'
 import { presentApiError } from '~/lib/api-error-presentation'
 import {
   apiErrorStatus,
@@ -377,7 +377,7 @@ const createOutcomeUnknown = ref(false)
 const createError = ref('')
 const defaultsApplied = ref(false)
 
-const ruleVersions: CompetitionRuleVersion[] = ['5.17', '5.16']
+const ruleVersions = RULE_VERSIONS
 const categoryLabels = {
   optional: '選用規則',
   advanced: '進階規則',
@@ -466,8 +466,9 @@ function openCompetition() {
 }
 
 function setRuleVersion(version: CompetitionRuleVersion) {
+  const wasDefault = modulePolicy.value.defaults.every(id => enabledRuleModules.value.includes(id))
   ruleVersion.value = version
-  enabledRuleModules.value = modulePolicy.value.normalize(enabledRuleModules.value)
+  enabledRuleModules.value = wasDefault ? modulePolicy.value.defaults : modulePolicy.value.normalize(enabledRuleModules.value)
 }
 
 function toggleRuleModule(moduleId: string) {

@@ -499,6 +499,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 RuleConsequence::DelayedEffect {
                     certainty, effect, ..
                 } => match effect {
+                    DelayedEffect::FanBeyondHeaven => self.damage(20),
                     DelayedEffect::SelectAndPerformMelodyMainEffect => 18,
                     DelayedEffect::RepeatMelodyMainEffect
                         if *certainty == ConsequenceCertainty::Conditional =>
@@ -688,6 +689,37 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .filter(|player| *player != self.player)
                 .map(|player| self.disruption_value(player, duration_turns as i32))
                 .sum(),
+            ReverseGeneration => {
+                let amount = (3 * self.effective_level_sum(cards) + 1) / 2;
+                self.recovery(amount) + self.damage_to_player(self.previous, amount)
+            }
+            Skyfall => -CARD_VALUE,
+            PhantomSwordProtection => 18,
+            WaterDottingFan { threshold } => self
+                .state
+                .and_then(|state| {
+                    let last =
+                        crate::rules::formation_resolved_on_previous_turn(state, self.previous)?;
+                    crate::rules::formation_card_count(
+                        state,
+                        &last.formation_id,
+                        last.used_cards.len(),
+                    )
+                })
+                .filter(|&n| n >= threshold as usize)
+                .map_or(0, |_| self.disruption_value(self.previous, 1)),
+            WindRidingFan => {
+                if self.state.is_some_and(|s| {
+                    s.activated_profession_ability_turns.get(self.player) == Some(&s.turn_number)
+                }) {
+                    CARD_VALUE
+                } else {
+                    0
+                }
+            }
+            ShadowBind => {
+                self.damage_to_player(self.next, 15) + self.disruption_value(self.next, 1)
+            }
             GainDivineCalculationProtection => 30,
             PoisonNextPlayer { duration_turns } => self.poison_added(self.next, duration_turns),
             DamageNextTeamAndPoisonNextPlayer {
@@ -790,6 +822,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     self.yang_aura_value(self.player, None)
                 }
             }
+            PrepareBacklight => 0,
             PrepareMeteorEffect => 22,
             PrepareFormationDrawBonus => 0,
             PrepareCardWithLevelBonus { .. } | PrepareCardAtDeclaredLevel => 12,
@@ -1309,6 +1342,12 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             return 0;
         }
         let mut shield = self.shield(self.previous);
+        if shield == 0
+            && self.status_on(self.previous, crate::rules::dual::PROTECTION)
+            && crate::rules::sacred_beast_element(formation).is_none()
+        {
+            return 0;
+        }
         let mut points = points;
         // 泥石轟流先扣盾，再用更新後的局面結算攻擊。
         if formation == crate::rules::tribulation::MUDSLIDE_TORRENT
@@ -1376,6 +1415,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         }
         // 暗置咒符的身分不可用來估分。若有可能遭反制，折減未受保護的攻擊收益。
         if checked_counter.is_none()
+            && formation != crate::rules::dual::SKYFALL
             && !protected
             && crate::rules::sacred_beast_element(formation).is_none()
             && self.view.covered_passives.iter().any(|passive| {
@@ -1390,6 +1430,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn attack_points(&self, formation: &str, cards: &[CardInstanceId]) -> Option<i32> {
+        if let Some(value) =
+            crate::rules::dual::modified_points(self.state?, self.player, formation)
+        {
+            return Some(value as i32);
+        }
         let plan = self.attack_plan(formation)?;
         // 規則公式只查自己的選牌和牌面詮釋，以及攻擊目標的公開手牌張數。
         compute_attack_points(
@@ -1404,7 +1449,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     fn attack_plan(&self, formation: &str) -> Option<&AttackPlanDef> {
         let registry = self.formations.get_or_init(|| {
-            crate::rules::official_formation_registry(&self.view.enabled_rule_modules)
+            crate::rules::official_formation_registry(
+                self.view.rule_version,
+                &self.view.enabled_rule_modules,
+            )
         });
         match &registry.effect_for(registry.formation(formation)?)?.plan {
             EffectPlan::Attack(plan) => Some(plan),

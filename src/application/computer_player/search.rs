@@ -363,6 +363,7 @@ fn project_effect(
                             | ApplyYangAura
                             | PrepareFormationDrawBonus
                             | PrepareCardWithLevelBonus { .. }
+                            | PrepareBacklight
                             | PrepareMeteorEffect
                             | RetrievePreviousPlayerDiscardForProfessionUse
                             | RetrievePreviousPlayerDiscard

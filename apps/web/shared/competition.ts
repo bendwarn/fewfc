@@ -1,3 +1,4 @@
+import type { RuleVersion } from './utils/rule-versions'
 /**
  * Rust competition_web_api 的 camelCase wire contract。
  *
@@ -14,7 +15,7 @@ export type CompetitionServerActor =
   | { type: 'player'; playerId: string }
   | { type: 'referee'; playerId: string }
 
-export type RuleVersion = '5.16' | '5.17'
+export type { RuleVersion }
 export type PersonalDeckPolicy = 'disabled' | 'required'
 export type RegistrationMode =
   | 'public'

@@ -184,6 +184,12 @@ fn official_rule_module_catalog_is_the_authoritative_configuration_contract() {
                 vec!["star", "five-directions-legend", "hero-schools"],
             ),
             (
+                "super-dual-schools",
+                OfficialRuleModuleCategory::Theme,
+                true,
+                vec!["star", "five-directions-legend", "hero-schools"],
+            ),
+            (
                 "jianghu",
                 OfficialRuleModuleCategory::Theme,
                 true,

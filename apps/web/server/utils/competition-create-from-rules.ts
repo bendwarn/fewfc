@@ -1,3 +1,4 @@
+import { isRuleVersion } from '../../shared/utils/rule-versions'
 import { createError, type H3Event } from 'h3'
 import { isExactCompetitionJson, type JsonObject, type RegistrationMode } from '../../shared/competition'
 import { parseCompetitionAnnouncementPlan } from '../../shared/competition-announcement-plan'
@@ -78,7 +79,7 @@ function announcementDraft(input: unknown): CompetitionAnnouncementDraft {
     throw competitionCreateFromRulesError('invalidRequest')
   }
   const plan = parseCompetitionAnnouncementPlan(input.plan)
-  if ((input.ruleVersion !== '5.16' && input.ruleVersion !== '5.17') || !nonEmpty(input.ruleset)
+  if (!isRuleVersion(input.ruleVersion) || !nonEmpty(input.ruleset)
     || !uniqueStrings(input.enabledRuleModules) || (input.teamSize !== 1 && input.teamSize !== 2)
     || (input.personalDecks !== 'disabled' && input.personalDecks !== 'required')
     || input.personalDecks !== (input.enabledRuleModules.includes('personal-deck') ? 'required' : 'disabled')

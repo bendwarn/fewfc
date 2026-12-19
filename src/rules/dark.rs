@@ -904,7 +904,9 @@ fn formation_effect_hp_event(
     delta: i32,
 ) -> GameResult<GameEvent> {
     let team = TurnOrderTargets::new(state).team_of(player)?;
-    let request = if delta > 0 && crate::rules::jianghu::team_has_poison(state, &team) {
+    let request = if (player != performer && super::dual::protected(state, player))
+        || (delta > 0 && crate::rules::jianghu::team_has_poison(state, &team))
+    {
         HpChangeRequest::Prevented(delta)
     } else {
         crate::rules::base::formation_use::formation_hp_request(state, performer, &team, delta)
@@ -931,6 +933,9 @@ fn cannot_act_or_draw(
     turns: usize,
 ) -> GameResult<Vec<GameEvent>> {
     let expires_on = TurnOrderTargets::new(state).nth_future_turn_for_player(player, turns)?;
+    if super::dual::protected(state, player) {
+        return Ok(vec![]);
+    }
     Ok(["CannotAct", "CannotDraw"]
         .into_iter()
         .map(|kind| GameEvent::StatusAdded {

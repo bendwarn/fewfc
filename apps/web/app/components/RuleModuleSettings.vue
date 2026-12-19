@@ -8,7 +8,7 @@
       <p>規則版本 {{ ruleVersion }}</p>
       <details v-if="isOwner">
         <summary>選擇規則版本</summary>
-        <label v-for="version in (['5.17', '5.16'] as const)" :key="version">
+        <label v-for="version in RULE_VERSIONS" :key="version">
           <input type="radio" name="waiting-rule-version" :value="version" :checked="ruleVersion === version" :disabled="disabled" @change="$emit('update:ruleVersion', version)">
           {{ version }}
         </label>
@@ -38,12 +38,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import WaitingRoomSection from './WaitingRoomSection.vue'
-import { modulesForVersion } from '#shared/utils/rule-versions'
+import { modulesForVersion, RULE_VERSIONS, type RuleVersion } from '#shared/utils/rule-versions'
 import type { RuleModuleSpec } from '~/types/fewfc'
 import { createRuleModulePolicy, presentationForRuleModule } from '#shared/utils/rule-modules'
 
 const props = withDefaults(defineProps<{
-  ruleVersion?: '5.16' | '5.17'
+  ruleVersion?: RuleVersion
   catalog: RuleModuleSpec[]
   enabledRuleModules: string[]
   isOwner: boolean
@@ -54,7 +54,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  'update:ruleVersion': [ruleVersion: '5.16' | '5.17']
+  'update:ruleVersion': [ruleVersion: RuleVersion]
   'update:enabledRuleModules': [enabledRuleModules: string[]]
 }>()
 

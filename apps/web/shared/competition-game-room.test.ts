@@ -89,6 +89,13 @@ function binding(overrides: Partial<CompetitionGameBinding> = {}): CompetitionGa
   }
 }
 
+test('競賽場次沿用測試版本及超級雙學派', () => {
+  const enabledRuleModules = ['personal-deck', 'star', 'hero-schools', 'five-directions-legend', 'super-dual-schools']
+  const setup = competitionRulesSetup(binding({ ruleVersion: '測試', enabledRuleModules }))
+  expect(setup.ruleVersion).toBe('測試')
+  expect(setup.enabledRuleModules).toEqual(enabledRuleModules)
+})
+
 test('競賽準備 RPC payload 僅接受固定 actor 與明確 ready 值', () => {
   expect(isCompetitionGameReadyRequest({ actorUserId: 'user-a', ready: true })).toBe(true)
   expect(isCompetitionGameReadyRequest({ actorUserId: 'user-a', ready: false })).toBe(true)

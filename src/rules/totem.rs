@@ -140,12 +140,16 @@ pub(crate) fn active_events(
             events.push(GameEvent::HpChanged {
                 change: effect.plan(
                     &team,
-                    crate::rules::base::formation_use::formation_hp_request(
-                        state,
-                        player,
-                        &team,
-                        if id == EAST { 15 } else { -30 },
-                    ),
+                    if id == WEST && super::dual::protected(state, &target) {
+                        crate::domain::hp::HpChangeRequest::Prevented(-30)
+                    } else {
+                        crate::rules::base::formation_use::formation_hp_request(
+                            state,
+                            player,
+                            &team,
+                            if id == EAST { 15 } else { -30 },
+                        )
+                    },
                 )?,
             });
             if id == EAST {
@@ -201,6 +205,10 @@ pub(crate) fn active_events(
                 delta: 1,
                 new_value: old_value + 1,
             });
+            if super::dual::protected(state, &next) {
+                events.extend(granted(state, player, id));
+                return Ok(events);
+            }
             events.push(inspect(state, player, &next));
             let turn_number = TurnOrderTargets::new(state).nth_future_turn_for_player(&next, 1)?;
             for kind in ["CannotAct", "CannotDraw"] {
@@ -222,6 +230,10 @@ pub(crate) fn active_events(
             }
         }
         CENTRAL => {
+            if super::dual::protected(state, &next) {
+                events.extend(granted(state, player, id));
+                return Ok(events);
+            }
             events.push(inspect(state, player, &next));
             let cards = state.hand(&next).unwrap_or_default().to_vec();
             if !cards.is_empty() {

@@ -5,6 +5,7 @@ pub(crate) mod base;
 pub(crate) mod confluence;
 pub(crate) mod dark;
 pub(crate) mod deck_supply;
+pub(crate) mod dual;
 pub(crate) mod echo;
 pub(crate) mod formation_effect_sequence;
 pub(crate) mod hero;
@@ -212,6 +213,12 @@ pub enum EffectFormula {
     rename_all_fields = "camelCase"
 )]
 pub enum FormationEffect {
+    ShadowBind,
+    ReverseGeneration,
+    Skyfall,
+    PhantomSwordProtection,
+    WaterDottingFan { threshold: u32 },
+    WindRidingFan,
     TotemAzureHorn,
     TotemWhiteFang,
     TotemVermilionFeather,
@@ -286,6 +293,7 @@ pub enum ProfessionAbilityEffect {
     ApplyYangAura,
     PrepareFormationDrawBonus,
     PrepareCardWithLevelBonus { amount: u32, maximum: u32 },
+    PrepareBacklight,
     PrepareMeteorEffect,
     DrawTwoThenReturnOne,
     RetrievePreviousPlayerDiscardForProfessionUse,
@@ -353,6 +361,7 @@ pub enum TrustedRandomness {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DelayedTiming {
+    PreviousPlayerActionEnd,
     NextTurnStart,
     NextPlayerTurn,
 }
@@ -360,6 +369,7 @@ pub enum DelayedTiming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DelayedEffect {
+    FanBeyondHeaven,
     RepeatMelodyMainEffect,
     SelectAndPerformMelodyMainEffect,
 }
@@ -388,6 +398,38 @@ pub(crate) fn formation_resolved_on_previous_turn<'a>(
         .last_formation_by_player
         .get(player)
         .filter(|formation| formation.resolved_turn == previous_turn)
+}
+
+/// 主規則 2-5.5：採用原定組法，替代用牌或幻化複製都不改變陣法張數。
+pub(crate) fn formation_card_count(
+    state: &crate::domain::GameState,
+    formation_id: &str,
+    used_count: usize,
+) -> Option<usize> {
+    let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
+    registry
+        .formation(formation_id)?
+        .pattern
+        .card_count(used_count)
+}
+
+impl FormationPattern {
+    pub(crate) fn card_count(&self, used_count: usize) -> Option<usize> {
+        match self {
+            FormationPattern::ExactElements(elements) => Some(elements.len()),
+            FormationPattern::GeneratingSequence { length }
+            | FormationPattern::OvercomingSequence { length } => Some(*length),
+            // 刃影瞬殺與五種天劫攻擊只規定等級總和，沒有固定張數。
+            FormationPattern::Custom(pattern)
+                if pattern == "earth-sum-ten" || tribulation::is_tribulation(pattern) =>
+            {
+                None
+            }
+            FormationPattern::Custom(pattern) if pattern == "five-same-level" => Some(5),
+            // 其餘自訂組法沒有增減張數的替代用牌。
+            FormationPattern::Custom(_) => Some(used_count),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -736,6 +778,7 @@ pub(crate) struct OfficialFormationGroup {
 }
 
 fn official_formation_spec_groups(
+    version: crate::domain::RuleVersion,
     modules: &[crate::domain::RuleModuleId],
 ) -> Vec<(Option<crate::domain::RuleModuleId>, Vec<BaseFormationSpec>)> {
     let mut groups = vec![(None, base_specs())];
@@ -745,8 +788,11 @@ fn official_formation_spec_groups(
             crate::domain::STAR_MODULE_ID => Some(star::specs()),
             crate::domain::HERO_SCHOOLS_MODULE_ID => Some(hero::formation_specs()),
             crate::domain::SPIRIT_MODULE_ID => Some(spirit::specs()),
+            crate::domain::SUPER_DUAL_SCHOOLS_MODULE_ID => Some(dual::formation_specs()),
             crate::domain::JIANGHU_MODULE_ID => Some(jianghu::formation_specs()),
-            crate::domain::CONFLUENCE_GENERATION_MODULE_ID => Some(confluence::formation_specs()),
+            crate::domain::CONFLUENCE_GENERATION_MODULE_ID => {
+                Some(confluence::formations_for(version))
+            }
             crate::domain::DARK_GLIMMER_MODULE_ID => Some(dark::formation_specs()),
             crate::domain::ECHO_MODULE_ID => Some(echo::formation_specs()),
             crate::domain::TRIBULATION_MODULE_ID => Some(tribulation::formation_specs()),
@@ -764,7 +810,7 @@ fn official_formation_spec_groups(
 pub(crate) fn official_formation_groups(
     modules: &[crate::domain::RuleModuleId],
 ) -> Vec<OfficialFormationGroup> {
-    official_formation_spec_groups(modules)
+    official_formation_spec_groups(crate::domain::RuleVersion::default(), modules)
         .into_iter()
         .map(|(rule_module_id, specs)| OfficialFormationGroup {
             rule_module_id,
@@ -780,9 +826,10 @@ pub(crate) fn official_formation_groups(
 }
 
 pub(crate) fn official_formation_registry(
+    version: crate::domain::RuleVersion,
     modules: &[crate::domain::RuleModuleId],
 ) -> FormationRegistry {
-    let specs = official_formation_spec_groups(modules)
+    let specs = official_formation_spec_groups(version, modules)
         .into_iter()
         .flat_map(|(_, specs)| specs)
         .collect::<Vec<_>>();
@@ -831,6 +878,23 @@ pub(crate) fn base_formation_matcher<'a>() -> FormationMatcher<'a> {
     FormationMatcher::new()
         .with_custom("two-different-elements", |submitted| {
             submitted.len() == 2 && submitted[0].element != submitted[1].element
+        })
+        .with_custom("four-same-level", |cards| {
+            cards.len() == 4 && cards.iter().all(|c| c.level == cards[0].level)
+        })
+        .with_custom("four-distinct-levels", |cards| {
+            cards.len() == 4
+                && cards
+                    .iter()
+                    .enumerate()
+                    .all(|(i, c)| cards[..i].iter().all(|prior| prior.level != c.level))
+        })
+        .with_custom(dual::BIND, |cards| {
+            matches_unordered_sequence(&submitted_elements(cards), 3, &OVERCOMING_CYCLE)
+                && cards.iter().map(|c| c.level).sum::<u32>() >= 10
+        })
+        .with_custom("identical-pair", |cards| {
+            cards.len() == 2 && cards[0] == cards[1]
         })
         .with_custom("five-same-level", |submitted| {
             let Some(first_card) = submitted.first() else {
@@ -1492,11 +1556,12 @@ mod tests {
                     .map(|formation| formation.id.clone())
             })
             .collect::<Vec<_>>();
-        let mut registry_ids = official_formation_registry(&modules)
-            .formations()
-            .into_iter()
-            .map(|formation| formation.id.clone())
-            .collect::<Vec<_>>();
+        let mut registry_ids =
+            official_formation_registry(crate::domain::RuleVersion::default(), &modules)
+                .formations()
+                .into_iter()
+                .map(|formation| formation.id.clone())
+                .collect::<Vec<_>>();
         registry_ids.sort();
         let mut sorted_grouped_ids = grouped_ids.clone();
         sorted_grouped_ids.sort();

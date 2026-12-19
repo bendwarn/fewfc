@@ -18,7 +18,20 @@ pub(crate) struct ProfessionCatalogEntry {
 }
 
 pub(crate) fn catalog(enabled_modules: &[RuleModuleId]) -> Vec<ProfessionCatalogEntry> {
+    catalog_for_version(enabled_modules, crate::domain::RuleVersion::default())
+}
+
+pub(crate) fn catalog_for_version(
+    enabled_modules: &[RuleModuleId],
+    version: crate::domain::RuleVersion,
+) -> Vec<ProfessionCatalogEntry> {
     let mut entries = Vec::new();
+    if enabled_modules
+        .iter()
+        .any(|m| m.as_str() == crate::domain::SUPER_DUAL_SCHOOLS_MODULE_ID)
+    {
+        entries.extend(super::dual::catalog());
+    }
     if enabled_modules
         .iter()
         .any(|module| module.as_str() == HERO_SCHOOLS_MODULE_ID)
@@ -35,7 +48,7 @@ pub(crate) fn catalog(enabled_modules: &[RuleModuleId]) -> Vec<ProfessionCatalog
         .iter()
         .any(|module| module.as_str() == CONFLUENCE_GENERATION_MODULE_ID)
     {
-        entries.extend(crate::rules::confluence::profession_catalog_entries());
+        entries.extend(crate::rules::confluence::professions_for(version));
     }
     if enabled_modules
         .iter()
@@ -52,7 +65,12 @@ pub(crate) fn ability_ids_in_effect(state: &GameState, player: &PlayerId) -> Vec
     }
     state
         .profession_for(player)
-        .map(|profession| effective_ability_ids(&state.enabled_rule_modules, profession))
+        .map(|profession| {
+            effective_ability_ids_in_catalog(
+                &catalog_for_version(&state.enabled_rule_modules, state.rule_version),
+                profession,
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -60,6 +78,7 @@ pub(crate) fn is_profession_granted_formation(formation_id: &str) -> bool {
     (formation_id != "void-reversion" && crate::rules::hero::is_profession_formation(formation_id))
         || crate::rules::jianghu::is_profession_formation(formation_id)
         || crate::rules::confluence::is_profession_formation(formation_id)
+        || super::dual::owner(formation_id).is_some()
         || crate::rules::dark::is_profession_formation(formation_id)
 }
 
@@ -81,6 +100,7 @@ pub(crate) fn playable_profession_changes(
     candidates.extend(crate::rules::dark::playable_profession_changes(
         state, player, cards,
     )?);
+    candidates.extend(super::dual::changes(state, player, cards)?);
     Ok(candidates)
 }
 
@@ -104,12 +124,18 @@ pub(crate) fn validate_profession_change(
             crate::domain::ValidationError::HeroSchoolsDisabled,
         ));
     }
-    let definition = definition(&state.enabled_rule_modules, target).ok_or_else(|| {
-        crate::domain::GameError::Validation(crate::domain::ValidationError::UnknownProfession(
-            target.clone(),
-        ))
-    })?;
+    let definition = catalog_for_version(&state.enabled_rule_modules, state.rule_version)
+        .into_iter()
+        .find(|e| &e.id == target)
+        .ok_or_else(|| {
+            crate::domain::GameError::Validation(crate::domain::ValidationError::UnknownProfession(
+                target.clone(),
+            ))
+        })?;
     match definition.module_id {
+        crate::domain::SUPER_DUAL_SCHOOLS_MODULE_ID => {
+            super::dual::validate_change(state, player, target, cards)
+        }
         HERO_SCHOOLS_MODULE_ID => {
             crate::rules::hero::validate_profession_change(state, player, target, cards)
         }
@@ -152,15 +178,6 @@ fn ordinary_profession_change_is_permitted(
     })
 }
 
-pub(crate) fn definition(
-    enabled_modules: &[RuleModuleId],
-    id: &ProfessionId,
-) -> Option<ProfessionCatalogEntry> {
-    catalog(enabled_modules)
-        .into_iter()
-        .find(|profession| &profession.id == id)
-}
-
 pub(crate) fn effective_ability_ids(
     enabled_modules: &[RuleModuleId],
     id: &ProfessionId,
@@ -168,8 +185,8 @@ pub(crate) fn effective_ability_ids(
     effective_ability_ids_in_catalog(&catalog(enabled_modules), id)
 }
 
-pub(crate) fn progression_count(enabled_modules: &[RuleModuleId], id: &ProfessionId) -> usize {
-    catalog(enabled_modules)
+pub(crate) fn progression_count(catalog: &[ProfessionCatalogEntry], id: &ProfessionId) -> usize {
+    catalog
         .iter()
         .filter(|entry| {
             entry.parents.contains(id)
@@ -183,13 +200,13 @@ pub(crate) fn progression_count(enabled_modules: &[RuleModuleId], id: &Professio
 }
 
 pub(crate) fn effective_ability_summaries(
+    catalog: &[ProfessionCatalogEntry],
     enabled_modules: &[RuleModuleId],
     id: &ProfessionId,
 ) -> Vec<&'static str> {
     let mut summaries = crate::rules::hero::effective_ability_summaries(enabled_modules, id);
     summaries.extend(crate::rules::jianghu::effective_ability_summaries(
-        enabled_modules,
-        id,
+        effective_ability_ids_in_catalog(catalog, id),
     ));
     summaries.extend(crate::rules::confluence::effective_ability_summaries(
         enabled_modules,
@@ -199,15 +216,18 @@ pub(crate) fn effective_ability_summaries(
         enabled_modules,
         id,
     ));
+    summaries.extend(super::dual::summary(id));
     summaries
 }
 
 pub(crate) fn profession_formation_summaries(
+    version: crate::domain::RuleVersion,
     enabled_modules: &[RuleModuleId],
     id: &ProfessionId,
 ) -> Vec<(String, String)> {
     let mut summaries = crate::rules::hero::profession_formation_summaries(enabled_modules, id);
     summaries.extend(crate::rules::jianghu::profession_formation_summaries(
+        version,
         enabled_modules,
         id,
     ));
@@ -219,6 +239,12 @@ pub(crate) fn profession_formation_summaries(
         enabled_modules,
         id,
     ));
+    summaries.extend(
+        super::dual::formation_specs()
+            .into_iter()
+            .filter(|f| super::dual::owner(&f.formation.id) == Some(id.as_str()))
+            .map(|f| (f.formation.name, f.formation.rule_text)),
+    );
     summaries
 }
 
@@ -250,7 +276,7 @@ pub(crate) fn is_legendary(id: &ProfessionId) -> bool {
         )
 }
 
-fn effective_ability_ids_in_catalog(
+pub(crate) fn effective_ability_ids_in_catalog(
     catalog: &[ProfessionCatalogEntry],
     id: &ProfessionId,
 ) -> Vec<&'static str> {

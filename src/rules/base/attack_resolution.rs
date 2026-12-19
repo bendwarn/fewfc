@@ -253,6 +253,10 @@ pub(crate) fn resolve_with_plan(
         &request.formation_id,
     );
     let has_target_shield = !extreme_yang && state.shield(&target).is_some_and(|value| value > 0);
+    // 防護罩代為承傷時仍會扣除點數。聖獸不受幻影劍術影響。
+    let guarded = !has_target_shield
+        && sacred_beast_element(&request.formation_id).is_none()
+        && crate::rules::dual::protected(state, &target);
     let attack_element = elemental_attack_element(&request.category);
     let ignores_totem = sacred_beast_element(&request.formation_id).is_some();
     let target_exempt = !ignores_totem
@@ -268,6 +272,7 @@ pub(crate) fn resolve_with_plan(
     let consumed_totem = crate::rules::totem::owned(state, &request.attacker).filter(|totem| {
         !ignores_totem
             && !has_target_shield
+            && !guarded
             && !request.damage_prevented
             && attack_element == Some(crate::rules::totem::element(*totem))
             && state.environment.is_some_and(|environment| {
@@ -334,7 +339,7 @@ pub(crate) fn resolve_with_plan(
     };
     let has_shield_change = shield_change.is_some();
     // 防護罩與被動在進入 HP seam 前即已阻止攻擊，因此不能捏造 HP no-op fact。
-    let hp_change = if request.damage_prevented || has_shield_change {
+    let hp_change = if request.damage_prevented || guarded || has_shield_change {
         None
     } else {
         Some(apply_attack_amount(
@@ -434,7 +439,7 @@ pub(crate) fn resolve_with_plan(
             });
     }
 
-    resolution_effects.outcome = if request.damage_prevented {
+    resolution_effects.outcome = if request.damage_prevented || guarded {
         AttackOutcome::DamagePrevented
     } else if shield_change.is_some() {
         AttackOutcome::AbsorbedByShield
@@ -537,6 +542,14 @@ pub(crate) fn resolve_with_plan(
     };
 
     if request.mode == AttackResolutionMode::FormationUse && game_continues {
+        use crate::rules::dual;
+        match request.formation_id.as_str() {
+            dual::SWORD => events.push(dual::status(state, &request.attacker, dual::PROTECTION)),
+            dual::SKYFALL => {
+                events.push(dual::status(state, &request.attacker, dual::DRAW_PENALTY))
+            }
+            _ => {}
+        }
         super::formation_use::append_post_formation_events(
             state,
             &request.attacker,
@@ -907,7 +920,7 @@ pub(crate) fn resolved_formation_element(
             .filter(|attack| attack.resolved_turn == turn)
             .map(|attack| attack.element);
     }
-    let registry = official_formation_registry(&state.enabled_rule_modules);
+    let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
     let formation = registry.formation(formation_id)?;
     let effect = registry.effect_for(formation)?;
 

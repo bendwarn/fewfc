@@ -13,6 +13,7 @@ use super::attack_resolution::{self, AttackRequest, AttackResolutionMode};
 use super::covered_passive::{self, IncomingActionKind, TriggerRequest};
 use super::effect_intent::EffectIntent;
 use super::formation_selection::FormationSelection;
+use crate::rules::dual;
 use crate::rules::formation_effect_sequence::{FormationEffectSequence, ResolvedFormationEffect};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub(super) struct FormationUseRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FormationUsePlan {
+    card_count: Option<usize>,
     player: PlayerId,
     formation_id: String,
     cards: Vec<CardInstanceId>,
@@ -133,6 +135,20 @@ pub(crate) fn formation_hp_request(
     delta: i32,
 ) -> HpChangeRequest {
     formation_hp_request_with_poison(state, performer, team, delta, true)
+}
+
+// 只有以「方」為目標的效果才檢查整隊。對隊友個人的傷害仍扣共用生命。
+fn formation_team_hp_request(
+    state: &GameState,
+    player: &PlayerId,
+    team: &TeamId,
+    delta: i32,
+) -> HpChangeRequest {
+    if dual::protects_team(state, player, team) {
+        HpChangeRequest::Prevented(delta)
+    } else {
+        formation_hp_request(state, player, team, delta)
+    }
 }
 
 /// 少數規則（如 Forest Resonance）只檢查施術者本人中毒，不能把 teammate poison
@@ -333,11 +349,16 @@ impl BaseFormationPlanner {
         state: &GameState,
         request: FormationUseRequest,
     ) -> GameResult<FormationUsePlan> {
-        let registry = official_formation_registry(&state.enabled_rule_modules);
+        let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
         let selected = FormationSelection::new(state, &request.player, request.cards, &registry)?
             .require(&request.formation_id, request.declared_targets)?;
 
         Ok(FormationUsePlan {
+            card_count: registry
+                .formation(&selected.formation_id)
+                .expect("陣法已通過組法驗證")
+                .pattern
+                .card_count(selected.facts.len()),
             player: request.player,
             formation_id: selected.formation_id,
             cards: selected.cards,
@@ -389,8 +410,9 @@ impl BaseEffectResolver {
                         incoming_player: plan.player.clone(),
                         incoming_kind: IncomingActionKind::Attack,
                         ignores_formation_effects,
-                        ignores_counter_effects_by_profession_ability:
-                            crate::rules::hero::windwalking_applies(
+                        ignores_counter_effects_by_profession_ability: plan.formation_id
+                            == dual::SKYFALL
+                            || crate::rules::hero::windwalking_applies(
                                 state,
                                 &plan.player,
                                 attack_points,
@@ -602,7 +624,8 @@ impl BaseEffectResolver {
                         incoming_kind: IncomingActionKind::PassiveSpell,
                         ignores_formation_effects: false,
                         ignores_counter_effects_by_profession_ability:
-                            crate::rules::hero::spell_counter_immunity(state, &plan.player),
+                            crate::rules::hero::spell_counter_immunity(state, &plan.player)
+                                || dual::spell_immunity(state, &plan.player, plan.card_count),
                         ignores_counter_effects_by_golden_cicada:
                             crate::rules::pouch::player_is_protected(state, &plan.player),
                         attack_points: None,
@@ -675,7 +698,8 @@ impl BaseEffectResolver {
                         incoming_kind: IncomingActionKind::ActiveSpell,
                         ignores_formation_effects: false,
                         ignores_counter_effects_by_profession_ability:
-                            crate::rules::hero::spell_counter_immunity(state, &plan.player),
+                            crate::rules::hero::spell_counter_immunity(state, &plan.player)
+                                || dual::spell_immunity(state, &plan.player, plan.card_count),
                         ignores_counter_effects_by_golden_cicada:
                             crate::rules::pouch::player_is_protected(state, &plan.player),
                         attack_points: None,
@@ -1193,7 +1217,7 @@ fn void_star_breaking_events(
                 reason: crate::domain::StarBreakReason::VoidStarBreaking,
                 hp_change: Some(effect.plan(
                     &owned.team,
-                    formation_hp_request(state, player, &owned.team, -20),
+                    formation_team_hp_request(state, player, &owned.team, -20),
                 )?),
             })
         })
@@ -1251,7 +1275,7 @@ fn environment_clearing_event(
         .map(|team_hp| {
             effect.plan(
                 &team_hp.team,
-                formation_hp_request(state, player, &team_hp.team, -20),
+                formation_team_hp_request(state, player, &team_hp.team, -20),
             )
         })
         .collect::<GameResult<Vec<_>>>()?;
@@ -1316,7 +1340,40 @@ fn active_spell_intents(
     used_cards: &[CardInstanceId],
     declared_targets: &[TargetDecl],
 ) -> GameResult<Vec<EffectIntent>> {
+    let target_kind = match resolver_id {
+        dual::BIND | "holy-wind" => Some(RulePlayerTarget::NextPlayer),
+        "shadow-assault" | "instant-shadow-death" => Some(RulePlayerTarget::PreviousPlayer),
+        _ => None,
+    };
+    if let Some(kind) = target_kind
+        && dual::protected(state, &resolve_rule_player_target(state, player, kind)?)
+    {
+        return Ok(Vec::new());
+    }
     match resolver_id {
+        dual::BIND => {
+            let target = resolve_rule_player_target(state, player, RulePlayerTarget::NextPlayer)?;
+            let mut intents = vec![EffectIntent::ChangeHp {
+                team: player_team(state, &target)?,
+                delta: -15,
+            }];
+            let turn_number = nth_future_turn_for_player(state, &target, 1)?;
+            for kind in ["CannotAct", "CannotDraw"] {
+                intents.push(EffectIntent::AddStatus {
+                    status: crate::domain::StatusEffect {
+                        id: format!("dual-shadow-bind-{}-{kind}", state.turn_number),
+                        owner: crate::domain::StatusOwner::Player(target.clone()),
+                        kind: kind.to_string(),
+                        value: None,
+                        duration: crate::domain::StatusDuration::UntilTurnEndNumber {
+                            player: target.clone(),
+                            turn_number,
+                        },
+                    },
+                });
+            }
+            Ok(intents)
+        }
         "reincarnation" => {
             let standalone = declared_targets.iter().find_map(|target| match target {
                 TargetDecl::FormationRole { role, card } if role == "standalone-wood" => {
@@ -1414,9 +1471,26 @@ fn active_spell_intents(
         "metamorphosis" => Ok(metamorphosis_intents(state, player, used_cards)?.1),
         "generating-formation" => {
             let team = resolve_rule_team_target(state, player, RuleTeamTarget::OwnSide)?;
+            let points = level_sum(state, player, used_cards)? * 3;
+            if dual::active(state, player, dual::SHADOW_SEEKER) {
+                let amount = (points + 1) / 2;
+                let mut intents = vec![EffectIntent::ChangeHp {
+                    team,
+                    delta: amount,
+                }];
+                let previous =
+                    resolve_rule_player_target(state, player, RulePlayerTarget::PreviousPlayer)?;
+                if !dual::protected(state, &previous) {
+                    intents.push(EffectIntent::ChangeHp {
+                        team: player_team(state, &previous)?,
+                        delta: -amount,
+                    });
+                }
+                return Ok(intents);
+            }
             Ok(vec![EffectIntent::ChangeHp {
                 team,
-                delta: level_sum(state, player, used_cards)? * 3,
+                delta: points,
             }])
         }
         "overcoming-formation" => {
@@ -1525,6 +1599,11 @@ fn active_spell_intents(
             let own_team = player_team(state, player)?;
             let opposing_team =
                 resolve_rule_team_target(state, player, RuleTeamTarget::OpposingSide)?;
+            if dual::protects_team(state, player, &own_team)
+                || dual::protects_team(state, player, &opposing_team)
+            {
+                return Ok(vec![]);
+            }
             let own_hp = team_hp(state, &own_team)?;
             let opposing_hp = team_hp(state, &opposing_team)?;
             Ok(vec![
@@ -1571,6 +1650,14 @@ fn metamorphosis_intents(
                 category: plan.category.clone(),
                 point_formula: plan.point_formula.clone(),
                 used_cards: used_cards.to_vec(),
+            }],
+        )),
+        // 幻化只複製生陣的原始效果，並未施展生陣，故不觸發逆生。
+        EffectPlan::ActiveSpell(spell) if spell.resolver_id == "generating-formation" => Ok((
+            Some(formation.id.clone()),
+            vec![EffectIntent::ChangeHp {
+                team: player_team(state, player)?,
+                delta: level_sum(state, player, used_cards)? * 3,
             }],
         )),
         EffectPlan::ActiveSpell(spell) if spell.resolver_id != "metamorphosis" => Ok((

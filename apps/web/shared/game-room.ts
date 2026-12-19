@@ -1,3 +1,4 @@
+import type { RuleVersion } from './utils/rule-versions'
 import type {
   Element,
   ChoiceAnswer,
@@ -63,7 +64,7 @@ export interface GameRoomObserver {
   connected: boolean
 }
 
-export type RuleVersion = '5.16' | '5.17'
+export type { RuleVersion }
 
 export interface GameRoomMetadata {
   schemaVersion: 5

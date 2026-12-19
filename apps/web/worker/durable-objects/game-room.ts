@@ -1,3 +1,4 @@
+import { type RuleVersion, isRuleVersion } from '../../shared/utils/rule-versions'
 import { DurableObject } from 'cloudflare:workers'
 import { parseSocketRequest } from '../../shared/realtime'
 import { attachRealtimeIdentity, durableSocket, durableWebSocketHandler, realtimeEvent, requireRealtimeIdentity, socketFailure, socketResponse } from '../realtime-handler'
@@ -2179,7 +2180,7 @@ export class GameRoom extends DurableObject<GameRoomEnv> {
   private async updateRuleModules(
     actorUserId: string,
     enabledRuleModules?: string[],
-    requestedVersion?: '5.16' | '5.17',
+    requestedVersion?: RuleVersion,
   ): Promise<Response> {
     const metadata = await this.requireMetadata()
     const actor = this.memberFor(metadata, actorUserId)
@@ -5670,7 +5671,7 @@ function hasCompetitionReadyMetadataShape(value: unknown): value is GameRoomMeta
     || !isNonEmpty(value.name)
     || value.access !== 'private'
     || (value.capacity !== 2 && value.capacity !== 4)
-    || (value.ruleVersion !== '5.16' && value.ruleVersion !== '5.17')
+    || !isRuleVersion(value.ruleVersion)
     || value.ruleset !== 'fewfc-base'
     || !Array.isArray(value.enabledRuleModules)
     || !value.enabledRuleModules.every(isNonEmpty)

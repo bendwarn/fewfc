@@ -12,7 +12,7 @@ fn rules_catalog_serializes_the_versioned_web_contract() {
     .unwrap();
     assert_eq!(catalog["ruleModules"], story["ruleModules"]);
     assert_eq!(catalog["version"], 1);
-    assert_eq!(catalog["ruleModules"].as_array().unwrap().len(), 13);
+    assert_eq!(catalog["ruleModules"].as_array().unwrap().len(), 14);
     assert_eq!(
         catalog["deckComposition"]["sharedDeck"]["exactCardCount"],
         90

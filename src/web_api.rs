@@ -579,7 +579,10 @@ fn response_for(
     formation_names: &HashMap<String, String>,
     playable_actions: Option<Vec<WebPlayableAction>>,
 ) -> Result<ApiResponse, ApiError> {
-    let vocabulary = PlayerVocabulary::for_modules(&record.state().enabled_rule_modules);
+    let vocabulary = PlayerVocabulary::for_version(
+        &record.state().enabled_rule_modules,
+        record.state().rule_version,
+    );
     let viewer_player = match &viewer {
         Viewer::Player(player) => Some(player.clone()),
         Viewer::Observer | Viewer::Replay => None,
@@ -661,7 +664,8 @@ fn replay_response_for(
     card_facts: &HashMap<CardInstanceId, WebCardFact>,
     formation_names: &HashMap<String, String>,
 ) -> Result<ApiResult, ApiError> {
-    let vocabulary = PlayerVocabulary::for_modules(&frame.state.enabled_rule_modules);
+    let vocabulary =
+        PlayerVocabulary::for_version(&frame.state.enabled_rule_modules, frame.state.rule_version);
     let recorded_prefix = recorded_decision_prefix(recorded_decisions, frame.events.len());
     let mut state = WebPublicGameState::from_public(
         crate::public_view::state_for(&frame.state, viewer.clone()),
@@ -2010,6 +2014,10 @@ impl WebPublicGameState {
         formation_names: &HashMap<String, String>,
     ) -> Self {
         let enabled_rule_modules = state.enabled_rule_modules.clone();
+        let professions = crate::rules::profession::catalog_for_version(
+            &enabled_rule_modules,
+            state.rule_version,
+        );
         let winner_team = match &state.status {
             crate::domain::GameStatus::Finished {
                 conclusion:
@@ -2345,15 +2353,13 @@ impl WebPublicGameState {
                 .professions
                 .into_iter()
                 .filter_map(|owned| {
-                    let profession = crate::rules::profession::definition(
-                        &enabled_rule_modules,
-                        &owned.profession,
-                    )?;
+                    let profession = professions.iter().find(|p| p.id == owned.profession)?;
                     Some(WebPlayerProfession {
                         player: owned.player.as_str().to_string(),
                         id: owned.profession.as_str().to_string(),
                         name: profession.name.to_string(),
                         abilities: crate::rules::profession::effective_ability_summaries(
+                            &professions,
                             &enabled_rule_modules,
                             &owned.profession,
                         )
@@ -2363,13 +2369,17 @@ impl WebPublicGameState {
                     })
                 })
                 .collect(),
-            profession_catalog: crate::rules::profession::catalog(&enabled_rule_modules)
-                .into_iter()
+            profession_catalog: professions
+                .iter()
                 .map(|profession| {
-                    let parent_name = profession.parents.first().and_then(|parent| {
-                        crate::rules::profession::definition(&enabled_rule_modules, parent)
-                            .map(|definition| definition.name.to_string())
-                    });
+                    let parents = profession
+                        .parents
+                        .iter()
+                        .filter_map(|parent| {
+                            professions.iter().find(|p| &p.id == parent).map(|p| p.name)
+                        })
+                        .collect::<Vec<_>>();
+                    let parent_name = (!parents.is_empty()).then(|| parents.join("、"));
                     let inheritance = if let Some(parent) = &parent_name {
                         format!("升階後保留 {parent} 的能力")
                     } else if matches!(profession.id.as_str(), "immortal" | "saint") {
@@ -2384,6 +2394,7 @@ impl WebPublicGameState {
                         parent_name,
                         inheritance,
                         abilities: crate::rules::profession::effective_ability_summaries(
+                            &professions,
                             &enabled_rule_modules,
                             &profession.id,
                         )
@@ -2391,6 +2402,7 @@ impl WebPublicGameState {
                         .map(str::to_string)
                         .collect(),
                         formations: crate::rules::profession::profession_formation_summaries(
+                            state.rule_version,
                             &enabled_rule_modules,
                             &profession.id,
                         )
@@ -3107,6 +3119,9 @@ enum WebStatusPresentation {
     LurePlayer,
     LureSpirit,
     SpiritStoneShield,
+    Backlight,
+    PhantomSword,
+    SkyfallDrawPenalty,
     JianghuFanBeyondHeaven,
     JianghuYangAura,
     JianghuDancingYang,
@@ -3126,6 +3141,9 @@ impl WebStatusPresentation {
             "PouchLurePlayer" => Self::LurePlayer,
             "PouchLureSpirit" => Self::LureSpirit,
             "SpiritStoneShield" => Self::SpiritStoneShield,
+            "Backlight" => Self::Backlight,
+            "PhantomSword" => Self::PhantomSword,
+            "SkyfallDrawPenalty" => Self::SkyfallDrawPenalty,
             "JianghuFanBeyondHeaven" => Self::JianghuFanBeyondHeaven,
             "JianghuYangAura" => Self::JianghuYangAura,
             "JianghuDancingYang" => Self::JianghuDancingYang,
@@ -3568,7 +3586,7 @@ fn automatic_terminal_label(events: &[GameEvent]) -> &'static str {
         .find(|event| !matches!(event, GameEvent::GameEnded { .. }))
     {
         Some(GameEvent::JianghuPoisonTicked { .. }) => "江湖毒發",
-        Some(GameEvent::JianghuDelayedDamageResolved { .. }) => "江湖延遲效果",
+        Some(GameEvent::JianghuDelayedDamageResolved { .. }) => "天外飛扇",
         Some(GameEvent::AutomaticBloomsResolved { .. }) => "自動綻放效果",
         Some(
             GameEvent::EchoResolutionStarted { .. } | GameEvent::EchoResolutionCompleted { .. },
@@ -4884,6 +4902,7 @@ fn enabled_rule_modules_summary(enabled: &[RuleModuleId]) -> String {
         crate::domain::POUCH_MODULE_ID => "錦囊規則",
         crate::domain::ECHO_MODULE_ID => "迴響規則",
         crate::domain::TRIBULATION_MODULE_ID => "天劫規則",
+        crate::domain::SUPER_DUAL_SCHOOLS_MODULE_ID => "超級雙學派規則",
         crate::domain::JIANGHU_MODULE_ID => "江湖規則",
         crate::domain::CONFLUENCE_GENERATION_MODULE_ID => "匯流世代規則",
         crate::domain::DARK_GLIMMER_MODULE_ID => "黑暗微光規則",
@@ -4934,9 +4953,13 @@ struct PlayerVocabulary {
 }
 
 impl PlayerVocabulary {
+    #[cfg(test)]
     fn for_modules(enabled_modules: &[RuleModuleId]) -> Self {
+        Self::for_version(enabled_modules, crate::domain::RuleVersion::default())
+    }
+    fn for_version(enabled_modules: &[RuleModuleId], version: crate::domain::RuleVersion) -> Self {
         Self {
-            professions: crate::rules::profession::catalog(enabled_modules)
+            professions: crate::rules::profession::catalog_for_version(enabled_modules, version)
                 .into_iter()
                 .map(|profession| (profession.id, profession.name.to_string()))
                 .collect(),
@@ -4974,6 +4997,12 @@ impl PlayerVocabulary {
 
     fn ability(&self, id: &str) -> &'static str {
         match id {
+            "dual:backlight" => "逆光",
+            "dual:no-thought" => "無想",
+            "dual:reverse-generation" => "逆生",
+            "dual:illusion-walk" => "幻行術",
+            "dual:illusion-research" => "幻術法研",
+            "confluence:meteor-water" => "流星點水",
             "shadow-cut" => "影切",
             "meditation" => "冥思",
             "revelation" => "啟示",

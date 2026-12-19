@@ -42,6 +42,7 @@ pub const HERO_SCHOOLS_MODULE_ID: &str = "hero-schools";
 pub const TOTEM_FORMATION_MODULE_ID: &str = "totem-formation";
 pub const SPIRIT_MODULE_ID: &str = "spirit";
 pub const JIANGHU_MODULE_ID: &str = "jianghu";
+pub const SUPER_DUAL_SCHOOLS_MODULE_ID: &str = "super-dual-schools";
 pub const CONFLUENCE_GENERATION_MODULE_ID: &str = "confluence-generation";
 pub const DARK_GLIMMER_MODULE_ID: &str = "dark-glimmer";
 pub const ECHO_MODULE_ID: &str = "echo";
@@ -252,13 +253,25 @@ pub enum RuleVersion {
     V5_16,
     #[serde(rename = "5.17")]
     V5_17,
+    #[serde(rename = "測試")]
+    Test,
 }
 
 impl RuleVersion {
     pub fn allows_module(self, module: &RuleModuleId) -> bool {
         match self {
-            Self::V5_16 => module.as_str() != "totem-formation",
-            Self::V5_17 => !matches!(module.as_str(), "echo" | "tribulation"),
+            Self::V5_16 => !matches!(
+                module.as_str(),
+                TOTEM_FORMATION_MODULE_ID | SUPER_DUAL_SCHOOLS_MODULE_ID
+            ),
+            Self::V5_17 => !matches!(
+                module.as_str(),
+                ECHO_MODULE_ID | TRIBULATION_MODULE_ID | SUPER_DUAL_SCHOOLS_MODULE_ID
+            ),
+            Self::Test => !matches!(
+                module.as_str(),
+                ECHO_MODULE_ID | TRIBULATION_MODULE_ID | JIANGHU_MODULE_ID
+            ),
         }
     }
 }

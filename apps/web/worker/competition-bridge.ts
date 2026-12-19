@@ -1,3 +1,4 @@
+import { isRuleVersion } from '../shared/utils/rule-versions'
 import {
   isJsonObject,
   isJsonValue,
@@ -351,7 +352,7 @@ function isRulesSettingsRequest(value: unknown): boolean {
   if (!isJsonObject(operation) || operation.type !== 'registrationResolveSettings') return false
   return hasDisplayKeys(operation, [
     'type', 'ruleVersion', 'ruleset', 'enabledRuleModules', 'teamSize',
-  ]) && (operation.ruleVersion === '5.16' || operation.ruleVersion === '5.17')
+  ]) && isRuleVersion(operation.ruleVersion)
     && typeof operation.ruleset === 'string' && operation.ruleset.trim().length > 0
     && Array.isArray(operation.enabledRuleModules)
     && operation.enabledRuleModules.every(module => typeof module === 'string' && module.trim().length > 0)

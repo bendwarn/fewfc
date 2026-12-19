@@ -1,3 +1,4 @@
+import type { RuleVersion } from '../../shared/utils/rule-versions'
 import type { GameRoomAccess, GameRoomCapacity, GameRoomEntryResponse } from '../../shared/game-room'
 import { isRoomTimeLimit } from '../../shared/game-timing'
 
@@ -25,7 +26,7 @@ export default defineEventHandler(async (event) => {
     name?: string
     access?: unknown
     capacity?: unknown
-    ruleVersion?: '5.16' | '5.17'
+    ruleVersion?: RuleVersion
     enabledRuleModules?: unknown
     operationTimeLimitSeconds?: unknown
   }>(event)

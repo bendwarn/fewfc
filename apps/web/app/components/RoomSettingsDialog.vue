@@ -90,7 +90,7 @@
 
       <details>
         <summary>規則版本 {{ ruleVersion ?? '5.17' }} <span>變更版本</span></summary>
-        <label v-for="version in (['5.17', '5.16'] as const)" :key="version">
+        <label v-for="version in RULE_VERSIONS" :key="version">
           <input type="radio" name="create-rule-version" :checked="(ruleVersion ?? '5.17') === version" :disabled="busy" @change="$emit('update:ruleVersion', version)">
           {{ version }}
         </label>
@@ -118,6 +118,7 @@
 </template>
 
 <script setup lang="ts">
+import { RULE_VERSIONS, type RuleVersion } from '../../shared/utils/rule-versions'
 import { computed } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import ModalShell from './ModalShell.vue'
@@ -125,7 +126,7 @@ import { isRoomTimeLimit, roomTimeLimits, type RoomTimeLimit } from '#shared/gam
 type RoomMode = 'duel' | 'team'
 
 const props = defineProps<{
-  ruleVersion?: '5.16' | '5.17'
+  ruleVersion?: RuleVersion
   name: string
   mode: RoomMode
   access: 'private' | 'public'
@@ -137,7 +138,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   submit: []
-  'update:ruleVersion': [ruleVersion: '5.16' | '5.17']
+  'update:ruleVersion': [ruleVersion: RuleVersion]
   'update:name': [name: string]
   'update:mode': [mode: RoomMode]
   'update:access': [access: 'private' | 'public']

@@ -191,7 +191,7 @@ pub(crate) fn formation_specs() -> Vec<BaseFormationSpec> {
     ]
 }
 
-fn attack(
+pub(super) fn attack(
     id: &str,
     name: &str,
     rule_text: &str,
@@ -307,7 +307,9 @@ pub(crate) fn can_use_profession_formation(
         THOUSAND_BLADES_FLYING_FEATHER
         | SNOW_TREADING_REFLECTED_MOON
         | FLOWING_SHADOW_CLOUD_BREAKING => profession.as_str() == SWORD_SAGE_ID,
-        WATER_DOTTING_FAN | WIND_RIDING_FAN => inherits(INK_SEEKER_ID),
+        WATER_DOTTING_FAN | WIND_RIDING_FAN => {
+            matches!(profession.as_str(), INK_SEEKER_ID | BOOK_IMMORTAL_ID)
+        }
         FAN_BEYOND_HEAVEN => profession.as_str() == BOOK_IMMORTAL_ID,
         POISON_DART | POISON_SMOKE | THOUSAND_POISON_HAND => inherits(POISONER_ID),
         LINGERING_FROST_HAND | KING_YAMA_DECREE => profession.as_str() == POISON_SAINT_ID,
@@ -500,7 +502,15 @@ pub(crate) fn post_attack_events(
     if dancing_yang_adds_draw(state, player, formation_id, used_cards) {
         events.push(turn_draw_bonus_event(state, player));
     }
-    if is_meteor_active(state, player) {
+    let revised = state.rule_version == crate::domain::RuleVersion::Test;
+    // 測試版的尋墨客和書仙只有青雲步一種發動能力。
+    if revised
+        && formation_id == WIND_RIDING_FAN
+        && state.activated_profession_ability_turns.get(player) == Some(&state.turn_number)
+    {
+        events.push(turn_draw_bonus_event(state, player));
+    }
+    if !revised && is_meteor_active(state, player) {
         if formation_id == WIND_RIDING_FAN {
             events.push(turn_draw_bonus_event(state, player));
         }
@@ -510,6 +520,21 @@ pub(crate) fn post_attack_events(
     } else if formation_id == FAN_BEYOND_HEAVEN {
         let previous =
             TurnOrderTargets::new(state).player_target(player, RulePlayerTarget::PreviousPlayer)?;
+        // 觀火要在施展時檢查施術者，不能在扣血時改檢查受術者。
+        if revised
+            && (super::dual::protected(state, &previous)
+                || matches!(
+                    crate::rules::base::formation_use::formation_hp_request(
+                        state,
+                        player,
+                        &TurnOrderTargets::new(state).team_of(&previous)?,
+                        -20
+                    ),
+                    HpChangeRequest::Prevented(_)
+                ))
+        {
+            return Ok(events);
+        }
         let expires_on = TurnOrderTargets::new(state).nth_future_turn_for_player(&previous, 1)?;
         events.push(GameEvent::StatusAdded {
             status: StatusEffect {
@@ -527,13 +552,19 @@ pub(crate) fn post_attack_events(
     if formation_id == WATER_DOTTING_FAN {
         let previous =
             TurnOrderTargets::new(state).player_target(player, RulePlayerTarget::PreviousPlayer)?;
-        let threshold = if is_meteor_active(state, player) {
+        let threshold = if abilities.contains(&"confluence:meteor-water")
+            || (!revised && is_meteor_active(state, player))
+        {
             3
         } else {
             4
         };
-        if formation_resolved_on_previous_turn(state, &previous)
-            .is_some_and(|last| last.used_cards.len() >= threshold)
+        if !super::dual::protected(state, &previous)
+            && formation_resolved_on_previous_turn(state, &previous)
+                .and_then(|last| {
+                    super::formation_card_count(state, &last.formation_id, last.used_cards.len())
+                })
+                .is_some_and(|count| count >= threshold)
         {
             events.extend(cannot_act_or_draw_events(
                 state,
@@ -553,7 +584,11 @@ pub(crate) fn shorten_enemy_status(state: &GameState, mut status: StatusEffect) 
     let Some(current) = state.current_player() else {
         return status;
     };
-    if current == owner {
+    let targets = TurnOrderTargets::new(state);
+    if current == owner
+        || (state.rule_version == crate::domain::RuleVersion::Test
+            && targets.team_of(current).ok() == targets.team_of(owner).ok())
+    {
         return status;
     }
     let has_righteous_spirit = crate::rules::profession::ability_ids_in_effect(state, owner)
@@ -667,10 +702,14 @@ pub(crate) fn turn_end_events(
         let team = TurnOrderTargets::new(state).team_of(player)?;
         let damage = status.value.unwrap_or(20);
         let mut effect = hp.begin_formation_effect();
-        let hp_change = effect.plan(
-            &team,
-            crate::rules::base::formation_use::formation_hp_request(state, player, &team, -damage),
-        )?;
+        let request = if state.rule_version != crate::domain::RuleVersion::Test {
+            crate::rules::base::formation_use::formation_hp_request(state, player, &team, -damage)
+        } else if super::dual::protected(state, player) {
+            HpChangeRequest::Prevented(-damage)
+        } else {
+            HpChangeRequest::By(-damage)
+        };
+        let hp_change = effect.plan(&team, request)?;
         let outcome = effect.finish();
         let mut sequence =
             crate::rules::formation_effect_sequence::FormationEffectSequence::new(state);
@@ -686,6 +725,9 @@ pub(crate) fn turn_end_events(
             ),
         )?;
         return Ok(Some(sequence.into_events()));
+    }
+    if state.phase == crate::domain::Phase::TurnDraw {
+        return Ok(None);
     }
     if let Some(poison) = state.jianghu_states.iter().find(|active| {
         &active.owner == player
@@ -1097,7 +1139,7 @@ pub(crate) fn dancing_yang_adds_draw(
     {
         return false;
     }
-    let registry = official_formation_registry(&state.enabled_rule_modules);
+    let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
     registry.effect(formation_id).is_some_and(|effect| {
         matches!(
             &effect.plan,
@@ -1235,13 +1277,7 @@ fn cannot_act_or_draw_events(
 pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::ProfessionCatalogEntry>
 {
     vec![
-        entry(
-            LONE_WANDERER_ID,
-            "獨行客",
-            "無／一張３級牌",
-            &[],
-            &[],
-        ),
+        entry(LONE_WANDERER_ID, "獨行客", "無／一張３級牌", &[], &[]),
         entry(
             SWORDSMAN_ID,
             "劍客",
@@ -1309,11 +1345,8 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
     ]
 }
 
-pub(crate) fn effective_ability_summaries(
-    enabled_modules: &[crate::domain::RuleModuleId],
-    id: &ProfessionId,
-) -> Vec<&'static str> {
-    crate::rules::profession::effective_ability_ids(enabled_modules, id)
+pub(crate) fn effective_ability_summaries(abilities: Vec<&'static str>) -> Vec<&'static str> {
+    abilities
         .into_iter()
         .filter_map(|ability| match ability {
             "jianghu:heavenly-yang-aura" => {
@@ -1328,9 +1361,14 @@ pub(crate) fn effective_ability_summaries(
             "jianghu:extreme-yang-force" => {
                 Some("極陽勁：五流歸一先破上家護盾，其他玩家無法行動１回合")
             }
-            "jianghu:azure-cloud-step" => Some("青雲步：棄木／水牌，抽二張並將一張放回牌堆頂"),
+            "jianghu:azure-cloud-step" => {
+                Some("青雲步：捨棄一張木或水，抽兩張，選一張放回牌堆頂，其餘捨棄")
+            }
             "jianghu:righteous-spirit" => {
                 Some("浩然正氣：敵方陣法的二回合以上持續效果縮短為一回合")
+            }
+            "confluence:meteor-water" => {
+                Some("流星點水：點水扇改為上家上回合施展三張以上陣法即觸發")
             }
             "jianghu:meteor-step" => Some("流星步：棄火行牌或星行牌，本回合觸發流星效果"),
             "jianghu:poison-mastery" => Some("毒絕：自己造成的中毒每回合扣１５點生命"),
@@ -1339,11 +1377,40 @@ pub(crate) fn effective_ability_summaries(
         .collect()
 }
 
+pub(crate) fn fan_specs() -> Vec<BaseFormationSpec> {
+    formation_specs()
+        .into_iter()
+        .filter_map(|mut s| {
+            s.formation.rule_text = match s.formation.id.as_str() {
+                WATER_DOTTING_FAN => {
+                    "１級牌，特殊攻擊５點。上家上回合施展四張以上陣法時，上家無法行動及抽牌１回合"
+                }
+                WIND_RIDING_FAN => "３級牌，特殊攻擊１０點。本回合發動過青雲步時，回合抽牌＋１",
+                FAN_BEYOND_HEAVEN => {
+                    "５級牌，特殊攻擊０點。上家下回合行動結束、抽牌前扣除２０點生命"
+                }
+                _ => return None,
+            }
+            .to_string();
+            Some(s)
+        })
+        .collect()
+}
+
 pub(crate) fn profession_formation_summaries(
+    version: crate::domain::RuleVersion,
     enabled_modules: &[crate::domain::RuleModuleId],
     id: &ProfessionId,
 ) -> Vec<(String, String)> {
-    formation_specs()
+    let specs = if version == crate::domain::RuleVersion::Test {
+        if !matches!(id.as_str(), INK_SEEKER_ID | BOOK_IMMORTAL_ID) {
+            return vec![];
+        }
+        fan_specs()
+    } else {
+        formation_specs()
+    };
+    specs
         .into_iter()
         .filter(|spec| can_use_profession_formation(enabled_modules, Some(id), &spec.formation.id))
         .map(|spec| (spec.formation.name, spec.formation.rule_text))
@@ -1398,7 +1465,7 @@ pub(crate) fn first_tier_prerequisites(target: &ProfessionId) -> &[&'static str]
     }
 }
 
-fn profession_change_matches(
+pub(super) fn profession_change_matches(
     state: &GameState,
     player: &PlayerId,
     target: &ProfessionId,
@@ -1424,7 +1491,12 @@ fn profession_change_matches(
                 && dual_element_minimums(facts, Element::Wood, 5, Element::Fire, 5)
         }
         INK_SEEKER_ID => {
-            first_or_lone && facts.len() == 2 && facts[0] == facts[1] && facts[0].level >= 3
+            first_or_lone
+                && (state.rule_version != crate::domain::RuleVersion::Test
+                    || current.is_some_and(|p| p.as_str() == super::hero::FIRST_WANDERER_ID))
+                && facts.len() == 2
+                && facts[0] == facts[1]
+                && facts[0].level >= 3
         }
         BOOK_IMMORTAL_ID => {
             current.is_some_and(|profession| profession.as_str() == INK_SEEKER_ID)

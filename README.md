@@ -2,6 +2,18 @@
 
 [線上規則](https://www.cfecards.org/rule/latest/you-xi-gui-ze)隨版本更新。查舊局用 [5.16 原書](https://www.dropbox.com/scl/fi/4cigz3t61p07l5tkgvjyl/5.16.pdf?dl=0&rlkey=m2zx1x5dwb6cw7llyy8wt9xiy&st=mqligrpj)。圖騰法陣以 5.17 規則書第 38–39 頁為準。離山視同暫時失去能力、錦囊要求個人牌組與精靈，均為本站裁定。
 
+## 測試版
+
+建立房間或競賽時，將規則版本從預設的 5.17 切換到「測試」。房主也能在等候室切換版本。測試版沿用 5.17，移除江湖，加入預設開啟的「超級雙學派」。戰法師、戰道者、影道者、幻行者、法幻士各有兩條轉職路徑，繼承兩個學派的能力。
+
+「匯流世代」可獨立開關。測試版匯流移除虛空職業及其專屬陣法，加入尋墨客與書仙。
+
+## 點水扇的張數判定
+
+5.16、5.17 和「測試」都按[陣法原定張數](GLOSSARY.md)判定。聖術用三張牌施展氣壁仍算四張，生陣專精用兩張牌施展生陣仍算三張。刃影瞬殺與 5.16 的五種天劫攻擊沒有固定張數，無法觸發點水扇。
+
+一般門檻為四張。5.16、5.17 的書仙須在當回合發動流星步才降為三張，「測試」的書仙則由流星點水常駐降低門檻。已記錄的對局仍按原事件重播。
+
 ## 本機
 
 Rust 2024、Bun、pnpm、rustup。首次執行 `bun scripts/setup-worktree.ts`，再到 `apps/web` 執行 `bun run dev`。Cloud 的 Setup 和 Maintenance 使用 `bun scripts/setup-worktree.ts --cloud`。房間稽核用 sqlite3 唯讀開啟資料庫。Miniflare 的 V8 格式與 Bun 不相容，解碼需另裝 Node.js。

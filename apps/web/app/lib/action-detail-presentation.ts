@@ -1,5 +1,7 @@
 import type {
   ActionCost,
+  DelayedTiming,
+  DelayedEffect,
   EffectAmount,
   EffectFormula,
   FollowUpChoice,
@@ -77,6 +79,7 @@ function presentProfessionAbilityEffect(effect: ProfessionAbilityEffect): string
     case 'applyYangAura': return '獲得一輪內木、火行攻擊傷害減半的狀態'
     case 'prepareFormationDrawBonus': return '本回合合格攻擊時取得抽牌＋1'
     case 'prepareCardWithLevelBonus': return `本回合將指定的一張木或火行手牌提升 ${effect.amount} 級（最高 ${effect.maximum} 級），該牌限用於基礎規則陣法`
+    case 'prepareBacklight': return '本回合神戟光點數＋１５'
     case 'prepareMeteorEffect': return '使本回合陣法觸發流星效果'
     case 'drawTwoThenReturnOne': return '抽兩張牌後選擇一張放回牌組頂'
     case 'retrievePreviousPlayerDiscardForProfessionUse': return '取得上家可回收棄牌，且本回合限用於轉職或可適用的職業陣法'
@@ -109,6 +112,12 @@ function presentFormationEffect(effect: Extract<ImmediateEffect, { type: 'resolv
     case 'damageNextTeamAndTakeHighestLevelHandCard': return `下家隊伍扣除 ${effect.damage} 點生命；檢視下家手牌後，若有手牌則取得其中一張最高等級牌`
     case 'preventOtherPlayersFromActingOrDrawing': return `所有其他玩家 ${effect.durationTurns} 回合內無法行動及抽牌`
     case 'poisonNextPlayer': return `下家中毒 ${effect.durationTurns} 回合`
+    case 'reverseGeneration': return '生陣點數減半並無條件進位，自己回復生命，上家扣除等量生命'
+    case 'skyfall': return '無視反制效果，本回合抽牌－1'
+    case 'phantomSwordProtection': return '直到自己下回合開始前，其他玩家的攻擊傷害與陣法效果不影響自己的生命、行動、抽牌及手牌'
+    case 'waterDottingFan': return `若上家上回合施展 ${effect.threshold} 張以上陣法，上家下回合無法行動及抽牌`
+    case 'windRidingFan': return '本回合若發動過青雲步，抽牌＋1'
+    case 'shadowBind': return '下家扣除１５點生命，下回合無法行動及抽牌'
     case 'damageNextTeamAndPoisonNextPlayer': return `下家隊伍扣除 ${effect.damage} 點生命，並使下家中毒 ${effect.durationTurns} 回合`
     case 'winIfNextTeamHpAtMost': return `下家隊伍生命值不超過 ${effect.hpThreshold} 時，立即獲勝`
     case 'totemAzureHorn': return '自己隊伍回復 15 點生命並建構 15 點防護罩，轉換為木行環境，獲得青角圖騰'
@@ -213,15 +222,17 @@ function presentTrustedRandomness(operation: TrustedRandomness): string {
   }
 }
 
-function presentDelayedEffect(timing: 'nextTurnStart' | 'nextPlayerTurn', effect: 'repeatMelodyMainEffect' | 'selectAndPerformMelodyMainEffect'): string {
+function presentDelayedEffect(timing: DelayedTiming, effect: DelayedEffect): string {
   const timingText = (() => {
     switch (timing) {
+      case 'previousPlayerActionEnd': return '上家下回合行動結束時'
       case 'nextTurnStart': return '下次回合開始'
       case 'nextPlayerTurn': return '下位玩家下次回合'
       default: return assertNever(timing)
     }
   })()
   switch (effect) {
+    case 'fanBeyondHeaven': return `${timingText}扣除 20 點生命`
     case 'repeatMelodyMainEffect': return `${timingText}再執行一次此曲調主效果`
     case 'selectAndPerformMelodyMainEffect': return `${timingText}選擇並執行一個曲調主效果`
     default: return assertNever(effect)

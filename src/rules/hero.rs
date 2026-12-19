@@ -6,6 +6,7 @@ use crate::domain::{
     targeting::{RulePlayerTarget, TurnOrderTargets},
 };
 
+use super::dual;
 use super::{
     AttackCategory, AttackPlanDef, BaseFormationSpec, DamageTarget, EffectDef, EffectPlan,
     FormationCategory, FormationDef, FormationEffect, FormationPattern, PointFormula,
@@ -657,7 +658,7 @@ pub(crate) fn is_legendary(profession: &ProfessionId) -> bool {
     )
 }
 
-fn submitted_card_facts(
+pub(super) fn submitted_card_facts(
     state: &GameState,
     player: &PlayerId,
     cards: &[CardInstanceId],
@@ -704,6 +705,9 @@ pub(crate) fn matches_proficiency(
     match formation_id {
         "weapon" if abilities.contains(&ProfessionAbility::WeaponProficiency) => {
             cards.len() == 2 && cards.iter().any(|card| card.element == Element::Metal)
+        }
+        "defense" if profession.as_str() == dual::WAR_SEEKER && cards.len() == 1 => {
+            cards[0].element == Element::Wood
         }
         "defense" if abilities.contains(&ProfessionAbility::DefenseProficiency) => {
             cards.len() == 2 && cards.iter().any(|card| card.element == Element::Wood)
@@ -949,6 +953,9 @@ pub(crate) fn modify_attack_points(
         return points;
     };
     let abilities = effective_abilities(&state.enabled_rule_modules, profession);
+    if let Some(value) = dual::modified_points(state, player, formation_id) {
+        return value as i32;
+    }
     if triple_formation_element(formation_id).is_some()
         && abilities.contains(&ProfessionAbility::TripleElementProficiency)
         && cards.len() == 3
@@ -1067,6 +1074,9 @@ pub(crate) fn target_ignores_disruptive_spell(
     }
     let target =
         TurnOrderTargets::new(state).player_target(caster, RulePlayerTarget::NextPlayer)?;
+    if dual::protected(state, &target) {
+        return Ok(true);
+    }
     if crate::rules::pouch::profession_is_suppressed(state, &target) {
         return Ok(false);
     }
@@ -1120,6 +1130,7 @@ pub(crate) fn formation_role_options(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivatedAbility {
+    Backlight,
     Illusion,
     Phantasm,
     ShadowCut,
@@ -1137,6 +1148,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
     #[cfg(any(debug_assertions, test))]
     fn kinds() -> &'static [Self::Kind] {
         &[
+            ActivatedAbility::Backlight,
             ActivatedAbility::Illusion,
             ActivatedAbility::Phantasm,
             ActivatedAbility::ShadowCut,
@@ -1147,6 +1159,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
 
     fn parse(id: &str) -> Option<Self::Kind> {
         Some(match id {
+            dual::BACKLIGHT => ActivatedAbility::Backlight,
             "illusion" => ActivatedAbility::Illusion,
             "phantasm" => ActivatedAbility::Phantasm,
             "shadow-cut" => ActivatedAbility::ShadowCut,
@@ -1158,6 +1171,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
 
     fn id(kind: Self::Kind) -> &'static str {
         match kind {
+            ActivatedAbility::Backlight => dual::BACKLIGHT,
             ActivatedAbility::Illusion => "illusion",
             ActivatedAbility::Phantasm => "phantasm",
             ActivatedAbility::ShadowCut => "shadow-cut",
@@ -1168,6 +1182,7 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
 
     fn catalog_id(kind: Self::Kind) -> &'static str {
         match kind {
+            ActivatedAbility::Backlight => dual::BACKLIGHT,
             ActivatedAbility::Illusion => ProfessionAbility::Illusion.id(),
             ActivatedAbility::Phantasm => ProfessionAbility::Phantasm.id(),
             ActivatedAbility::ShadowCut => ProfessionAbility::ShadowCut.id(),
@@ -1184,6 +1199,17 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
         };
 
         let mut offers = Vec::new();
+        if context.selection.is_empty()
+            && context.has::<_, Self>(ActivatedAbility::Backlight)
+            && dual::can_backlight(context.state, context.player)
+        {
+            offers.push(AbilityOfferPlan::new(
+                ActivatedAbility::Backlight,
+                "逆光",
+                CompletionContract::absent(),
+                AbilityPresentation::new(ProfessionAbilityEffect::PrepareBacklight),
+            ));
+        }
         if context.selection.len() == 1 {
             let card = context.selection.first().expect("one selected Card");
             let effective_level =
@@ -1266,6 +1292,9 @@ impl crate::rules::profession::activated::ActivatedAbilityProvider for Activated
         let player = context.player;
         let cards = context.selection.cards();
         match kind {
+            ActivatedAbility::Backlight => {
+                builder.push_consequence(dual::status(state, player, dual::BACKLIGHT_STATUS))?
+            }
             ActivatedAbility::Illusion | ActivatedAbility::Phantasm => {
                 let element = context
                     .input

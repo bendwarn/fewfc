@@ -1,3 +1,4 @@
+import type { RuleVersion } from '../../shared/utils/rule-versions'
 import { createError } from 'h3'
 import type { PersonalDeckResolution, RulesCatalog } from '../../app/types/fewfc'
 import type { PlayerDeckList } from '../../shared/game-room'
@@ -5,7 +6,7 @@ import type { PlayerDeckList } from '../../shared/game-room'
 export interface FewfcRulesEngineBridge {
   catalog(): Promise<RulesCatalog>
   resolvePersonalDeck(player: string, candidate?: PlayerDeckList): Promise<PersonalDeckResolution>
-  resolveRuleModules(candidate?: string[], ruleVersion?: '5.16' | '5.17'): Promise<{ modules: string[] }>
+  resolveRuleModules(candidate?: string[], ruleVersion?: RuleVersion): Promise<{ modules: string[] }>
 }
 
 declare global {

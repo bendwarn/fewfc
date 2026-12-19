@@ -151,18 +151,23 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .entry(id.clone())
             .or_insert_with(|| {
                 let modules = &self.view.enabled_rule_modules;
+                let catalog =
+                    crate::rules::profession::catalog_for_version(modules, self.view.rule_version);
                 ProfessionAssets {
                     abilities: if crate::rules::hero::is_first_tier(id) {
                         // 五個一階學派的專精是不同打法，依局面計價。
                         2
                     } else {
-                        crate::rules::profession::effective_ability_ids(modules, id).len() as i32
+                        crate::rules::profession::effective_ability_ids_in_catalog(&catalog, id)
+                            .len() as i32
                     },
                     formations: crate::rules::profession::profession_formation_summaries(
-                        modules, id,
+                        self.view.rule_version,
+                        modules,
+                        id,
                     )
                     .len() as i32,
-                    progressions: crate::rules::profession::progression_count(modules, id) as i32,
+                    progressions: crate::rules::profession::progression_count(&catalog, id) as i32,
                 }
             });
         let team = self.team_of(owner);

@@ -1,3 +1,4 @@
+import type { RuleVersion } from '../../shared/utils/rule-versions'
 import type { H3Event } from 'h3'
 import type { GameRoomMember, GameRoomObserver, GameRoomResponse, GameRoomStatus, GameRoomAccess } from '../../shared/game-room'
 import { workerEnv } from './worker-env'
@@ -22,7 +23,7 @@ interface PublicRoomRow {
   players_json: string
   members_json: string
   observers_json?: string
-  rule_version?: '5.16' | '5.17'
+  rule_version?: RuleVersion
   enabled_rule_modules_json: string
   created_at: number
   updated_at: number
@@ -39,7 +40,7 @@ export interface PublicRoomSummary {
   members: GameRoomMember[]
   observers: GameRoomObserver[]
   capacity: number
-  ruleVersion: '5.16' | '5.17'
+  ruleVersion: RuleVersion
   enabledRuleModules: string[]
   createdAt: string
   updatedAt: string

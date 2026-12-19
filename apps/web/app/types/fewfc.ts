@@ -1,3 +1,5 @@
+import type { RuleVersion } from '../../shared/utils/rule-versions'
+
 export type PlayerId = string
 export type TeamId = string
 export type ViewerId = PlayerId | 'observer'
@@ -253,7 +255,7 @@ export interface PersonalDeckResolution {
 }
 
 export interface PublicGameState {
-  ruleVersion: '5.16' | '5.17'
+  ruleVersion: RuleVersion
   totems: Array<{ player: PlayerId; totem: TotemKind; name: string }>
   enabledRuleModules: string[]
   status: 'Preparing' | 'InProgress' | 'Finished'
@@ -395,6 +397,9 @@ export type StatusPresentation =
   | 'lurePlayer'
   | 'lureSpirit'
   | 'spiritStoneShield'
+  | 'backlight'
+  | 'phantomSword'
+  | 'skyfallDrawPenalty'
   | 'jianghuFanBeyondHeaven'
   | 'jianghuYangAura'
   | 'jianghuDancingYang'
@@ -530,6 +535,12 @@ export type FormationEffect =
   | { type: 'preventOtherPlayersFromActingOrDrawing'; durationTurns: number }
   | { type: 'gainDivineCalculationProtection' }
   | { type: 'poisonNextPlayer'; durationTurns: number }
+  | { type: 'shadowBind' }
+  | { type: 'reverseGeneration' }
+  | { type: 'skyfall' }
+  | { type: 'phantomSwordProtection' }
+  | { type: 'waterDottingFan'; threshold: number }
+  | { type: 'windRidingFan' }
   | { type: 'damageNextTeamAndPoisonNextPlayer'; damage: number; durationTurns: number }
   | { type: 'winIfNextTeamHpAtMost'; hpThreshold: number }
   | { type: 'changeEnvironment' }
@@ -555,6 +566,7 @@ export type ProfessionAbilityEffect =
   | { type: 'applyYangAura' }
   | { type: 'prepareFormationDrawBonus' }
   | { type: 'prepareCardWithLevelBonus'; amount: number; maximum: number }
+  | { type: 'prepareBacklight' }
   | { type: 'prepareMeteorEffect' }
   | { type: 'drawTwoThenReturnOne' }
   | { type: 'retrievePreviousPlayerDiscardForProfessionUse' }
@@ -584,8 +596,8 @@ export type TrustedRandomness =
   | { type: 'shuffleDeck' }
   | { type: 'shuffleDiscardIntoDeck' }
   | { type: 'selectHiddenHandCards'; count: number }
-export type DelayedTiming = 'nextTurnStart' | 'nextPlayerTurn'
-export type DelayedEffect = 'repeatMelodyMainEffect' | 'selectAndPerformMelodyMainEffect'
+export type DelayedTiming = 'previousPlayerActionEnd' | 'nextTurnStart' | 'nextPlayerTurn'
+export type DelayedEffect = 'fanBeyondHeaven' | 'repeatMelodyMainEffect' | 'selectAndPerformMelodyMainEffect'
 export type RuleException =
   | { type: 'ignoresOtherFormationEffects' }
   | { type: 'limitedUse'; key: string; remaining: number; maximum: number }

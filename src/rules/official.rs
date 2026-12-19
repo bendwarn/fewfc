@@ -89,6 +89,12 @@ const OFFICIAL_RULE_MODULES: &[RuleModuleSpec] = &[
         dependencies: ADVANCED_RULE_MODULE_IDS,
     },
     RuleModuleSpec {
+        id: crate::domain::SUPER_DUAL_SCHOOLS_MODULE_ID,
+        category: OfficialRuleModuleCategory::Theme,
+        default_enabled: true,
+        dependencies: ADVANCED_RULE_MODULE_IDS,
+    },
+    RuleModuleSpec {
         id: JIANGHU_MODULE_ID,
         category: OfficialRuleModuleCategory::Theme,
         default_enabled: true,
@@ -294,7 +300,7 @@ impl OfficialRules {
         selected_cards: &[CardInstanceId],
     ) -> GameResult<Vec<PlayableAction>> {
         self.validate_state(state)?;
-        let registry = official_formation_registry(&state.enabled_rule_modules);
+        let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
         BaseRuleset::new().playable_actions(state, player, selected_cards, &registry)
     }
 
@@ -305,7 +311,7 @@ impl OfficialRules {
         selections: &[Vec<CardInstanceId>],
     ) -> GameResult<Vec<Vec<PlayableAction>>> {
         self.validate_state(state)?;
-        let registry = official_formation_registry(&state.enabled_rule_modules);
+        let registry = official_formation_registry(state.rule_version, &state.enabled_rule_modules);
         let rules = BaseRuleset::new();
         selections
             .iter()
@@ -350,11 +356,13 @@ impl OfficialRules {
 
     pub fn formation_names(&self, setup: &GameSetup) -> GameResult<HashMap<String, String>> {
         self.validate_setup(setup)?;
-        Ok(official_formation_registry(&setup.enabled_rule_modules)
-            .formations()
-            .into_iter()
-            .map(|formation| (formation.id.clone(), formation.name.clone()))
-            .collect())
+        Ok(
+            official_formation_registry(setup.rule_version, &setup.enabled_rule_modules)
+                .formations()
+                .into_iter()
+                .map(|formation| (formation.id.clone(), formation.name.clone()))
+                .collect(),
+        )
     }
 
     pub fn validate_setup(&self, setup: &GameSetup) -> GameResult<()> {

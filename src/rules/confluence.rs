@@ -488,8 +488,9 @@ pub(crate) fn active_spell_events(
                 }
                 _ => None,
             });
-            if residual_card_facts(state, player)
-                .is_some_and(|(element, _)| element == Element::Metal)
+            if !super::dual::protected(state, &previous)
+                && residual_card_facts(state, player)
+                    .is_some_and(|(element, _)| element == Element::Metal)
             {
                 let previous = TurnOrderTargets::new(state)
                     .player_target(player, RulePlayerTarget::PreviousPlayer)?;
@@ -564,6 +565,9 @@ fn inspect_and_discard_events_with_resolution(
     target: &PlayerId,
     resolution: PendingResolution,
 ) -> GameResult<Vec<GameEvent>> {
+    if super::dual::protected(state, target) {
+        return Ok(Vec::new());
+    }
     let cards = state
         .hand(target)
         .ok_or_else(|| GameError::Validation(ValidationError::UnknownPlayer(target.clone())))?
@@ -692,7 +696,9 @@ fn formation_effect_hp_event(
     delta: i32,
 ) -> GameResult<GameEvent> {
     let team = TurnOrderTargets::new(state).team_of(player)?;
-    let request = if delta > 0 && crate::rules::jianghu::player_has_poison(state, player) {
+    let request = if (player != performer && super::dual::protected(state, player))
+        || (delta > 0 && crate::rules::jianghu::player_has_poison(state, player))
+    {
         HpChangeRequest::Prevented(delta)
     } else {
         crate::rules::base::formation_use::formation_hp_request_without_team_poison(
@@ -734,6 +740,9 @@ fn cannot_act_or_draw(
     source: &str,
 ) -> GameResult<Vec<GameEvent>> {
     let expires_on = TurnOrderTargets::new(state).nth_future_turn_for_player(player, 1)?;
+    if super::dual::protected(state, player) {
+        return Ok(vec![]);
+    }
     Ok(["CannotAct", "CannotDraw"]
         .into_iter()
         .map(|kind| GameEvent::StatusAdded {
@@ -823,6 +832,45 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
     ]
 }
 
+pub(crate) fn professions_for(
+    version: crate::domain::RuleVersion,
+) -> Vec<crate::rules::profession::ProfessionCatalogEntry> {
+    let mut entries = profession_catalog_entries();
+    if version == crate::domain::RuleVersion::Test {
+        use super::jianghu::{BOOK_IMMORTAL_ID, INK_SEEKER_ID};
+        entries.retain(|p| !matches!(p.id.as_str(), VOID_SEEKER_ID | VOID_DESTROYER_ID));
+        entries.push(entry(
+            INK_SEEKER_ID,
+            "尋墨客",
+            "目前為初行客；兩張３級以上同行同級牌",
+            &[],
+            &["jianghu:azure-cloud-step"],
+        ));
+        entries.push(entry(
+            BOOK_IMMORTAL_ID,
+            "書仙",
+            "目前為尋墨客；兩張同行５級牌（傳說職業）",
+            &[INK_SEEKER_ID],
+            &["jianghu:righteous-spirit", "confluence:meteor-water"],
+        ));
+    }
+    entries
+}
+
+pub(crate) fn formations_for(version: crate::domain::RuleVersion) -> Vec<BaseFormationSpec> {
+    let mut specs = formation_specs();
+    if version == crate::domain::RuleVersion::Test {
+        specs.retain(|s| {
+            !matches!(
+                s.formation.id.as_str(),
+                VOID_BARRIER | VOID_RETURN_TO_NOTHING
+            )
+        });
+        specs.extend(super::jianghu::fan_specs());
+    }
+    specs
+}
+
 pub(crate) fn playable_profession_changes(
     state: &GameState,
     player: &PlayerId,
@@ -832,7 +880,7 @@ pub(crate) fn playable_profession_changes(
         return Ok(Vec::new());
     }
     let facts = submitted_card_facts(state, player, cards)?;
-    Ok(profession_catalog_entries()
+    Ok(professions_for(state.rule_version)
         .into_iter()
         .filter(|profession| profession_change_matches(state, player, &profession.id, &facts))
         .map(|profession| ProfessionChangeCandidate {
@@ -871,6 +919,10 @@ fn profession_change_matches(
     let current = state.profession_for(player);
     let residual = residual_card_facts(state, player);
     match target.as_str() {
+        super::jianghu::INK_SEEKER_ID | super::jianghu::BOOK_IMMORTAL_ID => {
+            state.rule_version == crate::domain::RuleVersion::Test
+                && super::jianghu::profession_change_matches(state, player, target, facts)
+        }
         TUNER_ID => residual.is_some_and(|(element, _)| {
             !facts.is_empty()
                 && facts.iter().all(|card| card.element == element)
@@ -908,7 +960,8 @@ fn profession_change_matches(
                 && consecutive_levels(facts, 3)
         }
         VOID_SEEKER_ID => {
-            current.is_none()
+            state.rule_version != crate::domain::RuleVersion::Test
+                && current.is_none()
                 && state
                     .players
                     .iter()

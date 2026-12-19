@@ -1,3 +1,4 @@
+import type { RuleVersion } from '../../shared/utils/rule-versions'
 import type {
   CardInstanceId,
   ChoiceAnswer,
@@ -388,7 +389,7 @@ export function useGameRoom(viewer: ViewerRef) {
     return await roomMutation('reset', undefined)
   }
 
-  async function updateRuleModules(enabledRuleModules?: string[], ruleVersion?: '5.16' | '5.17') {
+  async function updateRuleModules(enabledRuleModules?: string[], ruleVersion?: RuleVersion) {
     return await roomMutation('rules', { enabledRuleModules, ruleVersion })
   }
 

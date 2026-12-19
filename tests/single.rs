@@ -53,6 +53,8 @@ mod spirit_rules;
 mod star_defense_interaction_matrix;
 #[path = "single/star_rules.rs"]
 mod star_rules;
+#[path = "single/test_version.rs"]
+mod test_version;
 #[path = "single/totem_combat_matrix.rs"]
 mod totem_combat_matrix;
 #[path = "single/totem_interaction_matrix.rs"]

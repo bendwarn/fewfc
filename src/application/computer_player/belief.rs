@@ -258,7 +258,7 @@ impl Belief {
             pools.insert(pool, cards);
         }
 
-        let registry = official_formation_registry(&view.enabled_rule_modules);
+        let registry = official_formation_registry(view.rule_version, &view.enabled_rule_modules);
         let mut passives = registry
             .formations()
             .into_iter()

@@ -167,6 +167,10 @@ pub(crate) fn void_spirit_shattering_event(
 
     let mut owner_counts = std::collections::HashMap::new();
     for owned in &state.spirits {
+        // 虛空碎靈術以各精靈的擁有者為對象。只有本人免扣血，靈力照常扣除。
+        if &owned.player != player && super::dual::protected(state, &owned.player) {
+            continue;
+        }
         let team = team_for_player(state, &owned.player)?;
         let count = owner_counts.entry(team).or_insert(0_i32);
         *count = count.checked_add(1).ok_or_else(|| {

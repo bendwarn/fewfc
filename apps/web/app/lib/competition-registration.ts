@@ -1,10 +1,10 @@
 import type { RuleModuleSpec } from '../types/fewfc'
 import { createRuleModulePolicy } from '#shared/utils/rule-modules'
-import { modulesForVersion } from '#shared/utils/rule-versions'
+import { modulesForVersion, type RuleVersion, isRuleVersion } from '#shared/utils/rule-versions'
 import { buildCompetitionAnnouncementPlan, parseCompetitionAnnouncementPlan, type CompetitionAnnouncementStageDraft } from '#shared/competition-announcement-plan'
 import type { CompetitionAnnouncementPlan } from '#shared/competition'
 
-export type CompetitionRuleVersion = '5.16' | '5.17'
+export type CompetitionRuleVersion = RuleVersion
 export type CompetitionTeamStatus = 'registered' | 'checkedIn' | 'withdrawn' | 'notCheckedIn'
 export type CompetitionRegistrationLifecycle = 'draft' | 'open' | 'locked'
 export type RegistrationExclusionReason =
@@ -531,10 +531,6 @@ function isLifecycle(value: unknown): value is CompetitionRegistrationLifecycle 
 function isTeamStatus(value: unknown): value is CompetitionTeamStatus {
   return value === 'registered' || value === 'checkedIn'
     || value === 'withdrawn' || value === 'notCheckedIn'
-}
-
-function isRuleVersion(value: unknown): value is CompetitionRuleVersion {
-  return value === '5.16' || value === '5.17'
 }
 
 function isStringArray(value: unknown): value is string[] {

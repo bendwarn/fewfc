@@ -21,6 +21,15 @@ test('wire operations accept explicit readiness and reject actor spoofing or int
   } }, 'room')).toBeUndefined()
 })
 
+test('測試版可建立房間和切換規則，未登錄的版本仍會被拒絕', () => {
+  const create = { type: 'request', requestId: 'version', operation: 'create', input: { ruleVersion: '測試' } } as const
+  const change = { ...create, operation: 'rules' } as const
+  expect(parseSocketRequest(create, 'lobby')).toEqual(create)
+  expect(parseSocketRequest(change, 'room')).toEqual(change)
+  expect(parseSocketRequest({ ...create, input: { ruleVersion: '5.18' } }, 'lobby')).toBeUndefined()
+  expect(parseSocketRequest({ ...change, input: { ruleVersion: '5.18' } }, 'room')).toBeUndefined()
+})
+
 test('lobby requests are bounded, typed and separated from room commands', () => {
   const request = { type: 'request', requestId: 'request-a', operation: 'create', input: { name: '客棧', capacity: 4, ruleVersion: '5.17' } } as const
   expect(parseSocketRequest(request, 'lobby')).toEqual(request)

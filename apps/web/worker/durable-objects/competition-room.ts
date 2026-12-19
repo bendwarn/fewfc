@@ -1,5 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { type RuleVersion, isRuleVersion } from '../../shared/utils/rule-versions'
 import { validReview, type ReviewScope, type ReviewInput, type ReviewCommand, type ReviewDesk,
   type ReviewStage, type ReviewPreview, type ReviewRecord } from '../../shared/competition-review'
 import { DurableObject } from 'cloudflare:workers'
@@ -10958,7 +10959,7 @@ function isRulesInitializeRequest(value: unknown): value is CompetitionRoomIniti
   if (!hasExactClockQueryKeys(draft, [
     'ruleVersion', 'ruleset', 'enabledRuleModules', 'teamSize', 'registrationMode',
     'personalDecks', 'registrationDeadline', 'checkInDeadline', 'plan',
-  ]) || (draft.ruleVersion !== '5.16' && draft.ruleVersion !== '5.17')
+  ]) || !isRuleVersion(draft.ruleVersion)
     || !nonEmpty(draft.ruleset) || !isUniqueNonEmptyStringArray(draft.enabledRuleModules)
     || (draft.teamSize !== 1 && draft.teamSize !== 2)
     || !safeNonNegativeInteger(draft.registrationDeadline) || draft.registrationDeadline % 60_000 !== 0
@@ -11179,7 +11180,7 @@ function isRegistrationAnnouncement(value: unknown, organizerUserId: string): va
     'organizer', 'ruleVersion', 'ruleset', 'enabledRuleModules', 'teamSize', 'initialHp',
     'registrationMode', 'personalDecks', 'registrationDeadline', 'checkInDeadline', 'plan',
   ]) && announcement.organizer === organizerUserId
-    && (announcement.ruleVersion === '5.16' || announcement.ruleVersion === '5.17')
+    && isRuleVersion(announcement.ruleVersion)
     && nonEmpty(announcement.ruleset) && isUniqueNonEmptyStringArray(announcement.enabledRuleModules)
     && Number.isSafeInteger(announcement.teamSize) && (announcement.teamSize as number) > 0
     && Number.isSafeInteger(announcement.initialHp) && (announcement.initialHp as number) > 0
@@ -13737,7 +13738,7 @@ function isProvisionableMatchHistory(
 
 type LockedRosterBinding = {
   ruleset: CompetitionGameBinding['ruleset']
-  ruleVersion: '5.16' | '5.17'
+  ruleVersion: RuleVersion
   enabledRuleModules: string[]
   initialHp: number
   players: CompetitionGameBinding['players']
@@ -13921,7 +13922,7 @@ function deriveLockedRosterBinding(
     'registrationMode', 'personalDecks', 'registrationDeadline', 'checkInDeadline', 'plan',
   ])
     || announcement.organizer !== expectedOrganizer
-    || (announcement.ruleVersion !== '5.16' && announcement.ruleVersion !== '5.17')
+    || !isRuleVersion(announcement.ruleVersion)
     || ruleset === null
     || !isUniqueNonEmptyStringArray(enabledRuleModules)
     || typeof teamSize !== 'number' || !Number.isSafeInteger(teamSize) || ![1, 2].includes(teamSize)
