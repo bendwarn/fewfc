@@ -425,8 +425,20 @@ impl Search<'_> {
         let events = execute(self.rules, &state, first, &mut rng)?;
         observe(&mut state, &mut memories, events);
         let mut budget = MAX_COMMANDS;
-        if plan.complete && plan.commands.iter().any(is_fire_preparation) {
-            // 火靈改牌與接續陣法一起評估。暗牌打斷時，從實際局面繼續搜尋。
+        if plan.complete
+            && plan.commands.iter().any(|cmd| match cmd {
+                Command::ActivateProfessionAbility { ability_id, .. }
+                    if state.rule_version == crate::domain::RuleVersion::Test =>
+                {
+                    matches!(
+                        ability_id.as_str(),
+                        "illusion" | crate::rules::dual::BACKLIGHT
+                    )
+                }
+                _ => is_fire_preparation(cmd),
+            })
+        {
+            // 改牌、逆光與預定的接續陣法一起評估。暗牌打斷時，從實際局面繼續搜尋。
             for command in plan.commands.iter().skip(1) {
                 if state.pending_choice.is_some()
                     || state.pending_randomness.is_some()

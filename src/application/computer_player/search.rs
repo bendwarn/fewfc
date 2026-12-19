@@ -161,9 +161,20 @@ fn plans(
                     return Ok((plan.estimate - position, index, candidate, None));
                 }
             }
+            if state.rule_version == crate::domain::RuleVersion::Test
+                && effect_kind(candidate) == Some(EffectKind::ProfessionAbility("illusion"))
+            {
+                // 幻術必須接五行擊術。虛擬牌本身沒有立即收益，先比較宣告的五行與點數。
+                return Ok((scoring.candidate(candidate), index, candidate, None));
+            }
             let projection = strategy
                 .as_ref()
                 .and_then(|strategy| strategy.evaluate(candidate));
+            if candidate.is_cloud_step(state)
+                && let Some(total) = projection
+            {
+                return Ok((total, index, candidate, projection));
+            }
             let estimate = if candidate.role == Some(MainPhaseCommandRole::ActiveEffect) {
                 // 立即結果與專屬效果的後續潛力都能爭取一次接招搜尋。
                 projection.map_or_else(
@@ -257,6 +268,15 @@ fn plans(
                     else {
                         continue;
                     };
+                    if kind == EffectKind::ProfessionAbility(crate::rules::dual::BACKLIGHT)
+                        && !plan.commands.iter().any(|command| {
+                            use crate::rules::dual::{HALBERD, SPECIAL_HALBERD};
+                            matches!(command, Command::PerformFormation { formation_id, .. }
+                                if matches!(formation_id.as_str(), HALBERD | SPECIAL_HALBERD))
+                        })
+                    {
+                        continue;
+                    }
                     // 接續的單一主行動已確定時，只有符合抽牌條件才保留舞陽訣方案。
                     if kind
                         == EffectKind::ProfessionAbility(crate::rules::jianghu::DANCING_YANG_ART)
@@ -281,7 +301,8 @@ fn plans(
             let immediate =
                 projected_score.unwrap_or_else(|| scoring.opaque_effect_value(candidate, estimate));
             Plan {
-                estimate: if projected_score.is_some()
+                // 青雲步的抽樣已包含接續行動，不能再加一次原手牌的最佳出牌。
+                estimate: if (projected_score.is_some() && !candidate.is_cloud_step(state))
                     || matches!(
                         candidate.command,
                         Command::UseSpiritSkill {

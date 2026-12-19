@@ -132,11 +132,20 @@ pub(crate) fn owner(formation: &str) -> Option<&'static str> {
         .map(|s| s.id)
 }
 
+pub(crate) const PROMOTION_LEVEL: u32 = 6;
+
+pub(crate) fn promotion_elements(parent: &str) -> impl Iterator<Item = Element> + '_ {
+    SCHOOLS
+        .iter()
+        .flat_map(|s| s.routes)
+        .filter_map(move |(id, element)| (id == parent).then_some(element))
+}
+
 fn matches(school: &School, current: Option<&ProfessionId>, facts: &[SubmittedCardFacts]) -> bool {
     school.routes.iter().any(|(id, element)| {
         current.is_some_and(|p| p.as_str() == *id)
             && facts.iter().all(|c| c.element == *element)
-            && facts.iter().map(|c| c.level).sum::<u32>() >= 6
+            && facts.iter().map(|c| c.level).sum::<u32>() >= PROMOTION_LEVEL
     })
 }
 

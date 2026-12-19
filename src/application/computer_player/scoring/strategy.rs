@@ -5,7 +5,7 @@ use crate::application::computer_player::{
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
 use crate::domain::{
-    CardInstanceId, Element, GameEvent, GameOutcome, GameState, GameStatus, PlayerId,
+    CardInstanceId, CardZone, Element, GameEvent, GameOutcome, GameState, GameStatus, PlayerId,
     TrustedRandomnessAnswer,
 };
 use crate::public_view::{Viewer, state_for};
@@ -84,8 +84,9 @@ impl Strategy<'_> {
         mut rng: SimulationRng,
     ) -> Option<(i32, Option<i32>)> {
         let mut knowledge = self.knowledge.clone();
+        let mut follow_cloud = candidate.is_cloud_step(&state);
         let events = tree::execute(self.rules, &state, candidate, &mut rng)?;
-        let mut prepared = prepared_card(&events, self.player);
+        let mut prepared = prepared_card(&state, &events, self.player);
         apply(&mut state, self.player, &mut knowledge, events);
         for _ in 0..MAX_CONTINUATIONS {
             let events = if let Some(request) = &state.pending_randomness {
@@ -110,6 +111,16 @@ impl Strategy<'_> {
                     &empty
                 };
                 self.choose_response(&state, actor, known)?
+            } else if follow_cloud && !matches!(state.status, GameStatus::Finished { .. }) {
+                // 抽到的牌只存在於抽樣對局。放回一張並棄掉另一張後，才知道剩下的手牌能否接凌風扇。
+                follow_cloud = false;
+                let command = super::super::search::quick_command(
+                    self.rules,
+                    &state,
+                    self.player,
+                    &knowledge,
+                )?;
+                self.rules.decide_command(&state, command).ok()?
             } else {
                 let top = state
                     .deck_for(self.player)
@@ -121,7 +132,7 @@ impl Strategy<'_> {
                     prepared.filter(|&card| Some(card) == top),
                 ));
             };
-            prepared = prepared_card(&events, self.player).or(prepared);
+            prepared = prepared_card(&state, &events, self.player).or(prepared);
             apply(&mut state, self.player, &mut knowledge, events);
         }
         // 尚有選擇時，使用既有的可見效果估值，避免把尚未支付的結果當成完成。
@@ -154,7 +165,7 @@ impl Strategy<'_> {
                     .ok()?;
                 let mut projected = state.clone();
                 let mut knowledge = known.clone();
-                let prepared = prepared_card(&events, actor);
+                let prepared = prepared_card(state, &events, actor);
                 apply(&mut projected, actor, &mut knowledge, events.clone());
                 let score = match result_for(&projected, actor) {
                     Some(terminal) => terminal,
@@ -186,7 +197,11 @@ impl Strategy<'_> {
     }
 }
 
-fn prepared_card(events: &[GameEvent], player: &PlayerId) -> Option<CardInstanceId> {
+fn prepared_card(
+    state: &GameState,
+    events: &[GameEvent],
+    player: &PlayerId,
+) -> Option<CardInstanceId> {
     events.iter().rev().find_map(|event| match event {
         GameEvent::DragonSearchRevealed {
             player: owner,
@@ -199,6 +214,19 @@ fn prepared_card(events: &[GameEvent], player: &PlayerId) -> Option<CardInstance
         } if owner == player => Some(*card),
         GameEvent::RingingMetalCardRevealed { selection } if &selection.player == player => {
             Some(selection.card)
+        }
+        GameEvent::CardsMoved { card_moves }
+            if state.rule_version == crate::domain::RuleVersion::Test
+                && matches!(
+                    state.pending_resolution,
+                    Some(crate::domain::PendingResolution::JianghuAzureCloudStepReturnOne)
+                ) =>
+        {
+            card_moves.iter().find_map(|change| {
+                (matches!(&change.from, CardZone::Hand(owner) if owner == player)
+                    && matches!(&change.to, CardZone::DeckTop | CardZone::PlayerDeckTop(_)))
+                .then_some(change.card)
+            })
         }
         _ => None,
     })

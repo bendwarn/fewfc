@@ -420,7 +420,10 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         };
         let recovery = self.health_change(own_team, hand.generating_recovery()) / 10;
         // 可能補齊的同五行攻擊只給小額估值。抽牌樣本實際湊成時再按成陣計價。
-        hand.material + alternatives + attack.max(recovery).max(hand.near_attack())
+        hand.material
+            + alternatives
+            + attack.max(recovery).max(hand.near_attack())
+            + self.school_hand_value(self.profession_of(owner), cards)
     }
 
     pub(super) fn unknown_hand_value(&self, unknown: usize) -> i32 {
@@ -464,8 +467,23 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         let before = self.hand_value(self.player, &hand);
         let draw_now = self.state.is_none_or(|state| hand.len() < state.hand_limit);
         hand.push(card);
+        // 確定的牌堆頂也可能直接補齊扇法。原先估算的隨機補牌機會只計入差額。
+        let fan_gain = self
+            .profession_of(self.player)
+            .filter(|id| {
+                self.view.rule_version == crate::domain::RuleVersion::Test
+                    && matches!(
+                        id.as_str(),
+                        crate::rules::jianghu::INK_SEEKER_ID
+                            | crate::rules::jianghu::BOOK_IMMORTAL_ID
+                    )
+            })
+            .map_or(0, |id| {
+                self.profession_value_with_hand(self.player, id, &hand)
+                    - self.profession_value(self.player, id)
+            });
         let improvement =
-            (self.hand_value(self.player, &hand) - before - UNKNOWN_CARD_VALUE).max(0);
+            (self.hand_value(self.player, &hand) - before - UNKNOWN_CARD_VALUE + fan_gain).max(0);
         // 牌堆頂只改善下一抽的牌質，未抽到前仍不能使用這張牌。
         if draw_now {
             improvement

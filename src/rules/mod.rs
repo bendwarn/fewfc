@@ -737,7 +737,7 @@ const GENERATING_CYCLE: [Element; 5] = [
     Element::Water,
 ];
 
-const OVERCOMING_CYCLE: [Element; 5] = [
+pub(crate) const OVERCOMING_CYCLE: [Element; 5] = [
     Element::Wood,
     Element::Earth,
     Element::Water,

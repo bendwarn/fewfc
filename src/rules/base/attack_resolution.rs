@@ -593,7 +593,7 @@ pub(crate) fn resolve_with_plan(
     Ok(events)
 }
 
-pub(super) fn preview_attack_points(
+pub(crate) fn preview_attack_points(
     state: &GameState,
     attacker: &PlayerId,
     formation_id: &str,

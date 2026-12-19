@@ -28,6 +28,12 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub(super) fn is_cloud_step(&self, state: &GameState) -> bool {
+        state.rule_version == crate::domain::RuleVersion::Test
+            && matches!(&self.command, Command::ActivateProfessionAbility { ability_id, .. }
+                if ability_id == "jianghu:azure-cloud-step")
+    }
+
     fn new(command: Command, detail: &[RuleConsequence]) -> Self {
         let random_hand_count = detail.iter().find_map(|consequence| match consequence {
             RuleConsequence::TrustedRandomness {

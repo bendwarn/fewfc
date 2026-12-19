@@ -10,7 +10,7 @@ use crate::public_view::{
     PublicCardRefs, PublicGameState, PublicPendingChoice, PublicPendingChoicePresentation,
 };
 use crate::rules::base::attack_resolution::{
-    compute_attack_points, elemental_attack_point_breakdown,
+    compute_attack_points, elemental_attack_point_breakdown, preview_attack_points,
 };
 use crate::rules::pouch::{GOLDEN_CICADA_STATUS, WATCH_FIRE_STATUS};
 use crate::rules::{
@@ -19,6 +19,7 @@ use crate::rules::{
     ImmediateEffect, OfficialRules, ProfessionAbilityEffect, RuleConsequence, RuleException,
     SpiritSkillEffect,
 };
+use crate::rules::{dual, hero};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
@@ -26,6 +27,7 @@ mod combat;
 mod hand;
 mod position;
 mod profession;
+mod schools;
 mod strategy;
 
 pub(super) use combat::DamageProgress;
@@ -375,6 +377,20 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn disruption_value(&self, player: &PlayerId, turns: i32) -> i32 {
+        if self.sword_guards(player) {
+            return 0;
+        }
+        let turns = if self.view.rule_version == crate::domain::RuleVersion::Test
+            && !self.ally(player)
+            && self
+                .profession_of(player)
+                .is_some_and(|id| id.as_str() == crate::rules::jianghu::BOOK_IMMORTAL_ID)
+            && !self.status_on(player, crate::rules::pouch::LURE_PLAYER_STATUS)
+        {
+            turns.min(1)
+        } else {
+            turns
+        };
         self.turn_denial_value(
             player,
             (turns - self.denied_turns(player, "CannotAct")).max(0),
@@ -408,6 +424,32 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             Command::ChangeProfession {
                 profession, cards, ..
             } => self.profession_change_value(profession, cards) - self.hand_payment(cards),
+            Command::ActivateProfessionAbility {
+                ability_id,
+                declared_element: Some(element),
+                declared_level: Some(level),
+                cards,
+                ..
+            } if ability_id == "illusion"
+                && self.view.rule_version == crate::domain::RuleVersion::Test =>
+            {
+                // 搜尋只展開少數發動能力選項，必須在篩選前比較各行實際能打出的傷害。
+                let points = if self
+                    .profession_of(self.player)
+                    .is_some_and(|p| p.as_str() == dual::MAGE_MESMER)
+                {
+                    12
+                } else {
+                    *level as i32 + 4
+                };
+                self.attack_value_with_element(
+                    points,
+                    ActionAttackCategory::Elemental,
+                    "illusion",
+                    Some(*element),
+                    None,
+                ) - self.hand_payment(cards)
+            }
             Command::ActivateProfessionAbility { cards, .. } => {
                 self.consequences(candidate, cards, "")
             }
@@ -499,7 +541,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 RuleConsequence::DelayedEffect {
                     certainty, effect, ..
                 } => match effect {
-                    DelayedEffect::FanBeyondHeaven => self.damage(20),
+                    DelayedEffect::FanBeyondHeaven => self.fan_damage_value(self.previous),
                     DelayedEffect::SelectAndPerformMelodyMainEffect => 18,
                     DelayedEffect::RepeatMelodyMainEffect
                         if *certainty == ConsequenceCertainty::Conditional =>
@@ -545,12 +587,19 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     .unwrap_or(0)
                     + self.environment_value(Element::Fire)
             }
+            TotemBlackShell if self.sword_guards(self.next) => {
+                let kept = (self.hand_size(self.player) as usize).saturating_sub(cards.len());
+                self.extra_draw_value(self.player, kept, 1) + self.environment_value(Element::Water)
+            }
             TotemBlackShell => {
                 let kept = (self.hand_size(self.player) as usize).saturating_sub(cards.len());
                 self.extra_draw_value(self.player, kept, 1)
                     + self.inspect_effect_value(self.next, usize::MAX)
                     + self.disruption_value(self.next, 1)
                     + self.environment_value(Element::Water)
+            }
+            TotemYellowScales if self.sword_guards(self.next) => {
+                self.environment_value(Element::Earth)
             }
             TotemYellowScales => {
                 let (known, unknown) = self.visible_hand(self.next);
@@ -635,6 +684,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 };
                 self.shield_change(self.player, self.shield(self.player), after)
             }
+            SwapTeamHp if self.team_guarded(self.team) || self.team_guarded(self.opponent) => 0,
             SwapTeamHp => {
                 let difference = self.hp(self.opponent) - self.hp(self.team);
                 if difference >= 0 {
@@ -655,7 +705,13 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 _ => crate::rules::spirit::summoning_formation_spirit(formation)
                     .map_or(0, |kind| self.summon_value(kind)),
             },
-            ClearEnvironment => -self.environment_balance(self.view.environment),
+            ClearEnvironment => self.clear_environment_value(),
+            DamagePreviousTeamByLevelSumTimes { .. } | HalvePreviousTeamHp
+                if self.sword_guards(self.previous) =>
+            {
+                0
+            }
+            DamageNextTeamAndTakeHighestLevelHandCard { .. } if self.sword_guards(self.next) => 0,
             DamagePreviousTeamByLevelSumTimes { multiplier } => {
                 self.damage(self.level_sum(cards) * multiplier as i32)
             }
@@ -691,34 +747,22 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 .sum(),
             ReverseGeneration => {
                 let amount = (3 * self.effective_level_sum(cards) + 1) / 2;
-                self.recovery(amount) + self.damage_to_player(self.previous, amount)
+                self.recovery(amount) + self.formation_damage(self.previous, amount)
             }
-            Skyfall => -CARD_VALUE,
-            PhantomSwordProtection => 18,
-            WaterDottingFan { threshold } => self
-                .state
-                .and_then(|state| {
-                    let last =
-                        crate::rules::formation_resolved_on_previous_turn(state, self.previous)?;
-                    crate::rules::formation_card_count(
-                        state,
-                        &last.formation_id,
-                        last.used_cards.len(),
-                    )
-                })
-                .filter(|&n| n >= threshold as usize)
-                .map_or(0, |_| self.disruption_value(self.previous, 1)),
+            Skyfall => self.draw_adjustment(cards.len(), -1),
+            PhantomSwordProtection => self.sword_value(self.player),
+            WaterDottingFan { threshold } => self.water_fan_value(threshold),
             WindRidingFan => {
                 if self.state.is_some_and(|s| {
                     s.activated_profession_ability_turns.get(self.player) == Some(&s.turn_number)
                 }) {
-                    CARD_VALUE
+                    self.draw_adjustment(cards.len(), 1)
                 } else {
                     0
                 }
             }
             ShadowBind => {
-                self.damage_to_player(self.next, 15) + self.disruption_value(self.next, 1)
+                self.formation_damage(self.next, 15) + self.disruption_value(self.next, 1)
             }
             GainDivineCalculationProtection => 30,
             PoisonNextPlayer { duration_turns } => self.poison_added(self.next, duration_turns),
@@ -759,10 +803,12 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             BeginChainChoice => 26,
             ShatterSpirits => {
                 self.damage_for_each_team(20, |player| {
-                    self.view
-                        .spirits
-                        .iter()
-                        .any(|spirit| &spirit.player == player)
+                    !self.sword_guards(player)
+                        && self
+                            .view
+                            .spirits
+                            .iter()
+                            .any(|spirit| &spirit.player == player)
                 }) + self
                     .view
                     .spirits
@@ -951,10 +997,17 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
 
     fn inspection_formation_value(&self, formation: &str) -> i32 {
         use crate::rules::dark::{DARK_CHAOS, DARK_RADIANCE};
-        if self.state.is_some_and(|state| {
-            crate::rules::hero::target_ignores_disruptive_spell(state, self.player, formation)
-                .unwrap_or(false)
-        }) {
+        let target = if formation == crate::rules::confluence::MIRROR_RESONANCE {
+            self.previous
+        } else {
+            self.next
+        };
+        if self.sword_guards(target)
+            || self.state.is_some_and(|state| {
+                crate::rules::hero::target_ignores_disruptive_spell(state, self.player, formation)
+                    .unwrap_or(false)
+            })
+        {
             return 0;
         }
         let next = self.next;
@@ -1083,6 +1136,11 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                         ),
                         _ => 0,
                     }
+                }
+                Some(Reason::AzureCloudStep)
+                    if self.view.rule_version == crate::domain::RuleVersion::Test =>
+                {
+                    self.cloud_return_value(cards)
                 }
                 Some(Reason::CentralSpiritArrayCard) => cards
                     .first()
@@ -1251,17 +1309,19 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     fn totem_formation_hp(&self, target: &PlayerId, delta: i32) -> i32 {
         use crate::domain::hp::HpChangeRequest;
         let team = self.team_of(target);
-        if self.state.is_some_and(|state| {
-            matches!(
-                crate::rules::base::formation_use::formation_hp_request(
-                    state,
-                    self.player,
-                    team,
-                    delta,
-                ),
-                HpChangeRequest::Prevented(_)
-            )
-        }) {
+        if self.sword_guards(target)
+            || self.state.is_some_and(|state| {
+                matches!(
+                    crate::rules::base::formation_use::formation_hp_request(
+                        state,
+                        self.player,
+                        team,
+                        delta,
+                    ),
+                    HpChangeRequest::Prevented(_)
+                )
+            })
+        {
             0
         } else if delta > 0 {
             self.side(target) * self.health_change(team, delta)
@@ -1348,6 +1408,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         {
             return 0;
         }
+        let base_points = points;
         let mut points = points;
         // 泥石轟流先扣盾，再用更新後的局面結算攻擊。
         if formation == crate::rules::tribulation::MUDSLIDE_TORRENT
@@ -1413,15 +1474,35 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             };
             return self.shield_change(self.previous, shield, (shield - shield_damage).max(0));
         }
+        if self.view.rule_version == crate::domain::RuleVersion::Test
+            && let Some(state) = self.state
+        {
+            let incoming = match category {
+                ActionAttackCategory::Elemental => element.map(AttackCategory::Elemental),
+                ActionAttackCategory::Physical => Some(AttackCategory::Physical),
+                ActionAttackCategory::Special => Some(AttackCategory::Special),
+            };
+            if let Some(incoming) = incoming {
+                match hero::incoming_damage_modifier(state, self.previous, &incoming, true) {
+                    hero::IncomingDamageModifier::HalfRoundUp => points = (points + 1) / 2,
+                    hero::IncomingDamageModifier::Prevent => return 0,
+                    hero::IncomingDamageModifier::None => {}
+                }
+            }
+        }
         // 暗置咒符的身分不可用來估分。若有可能遭反制，折減未受保護的攻擊收益。
         if checked_counter.is_none()
-            && formation != crate::rules::dual::SKYFALL
+            && formation != dual::SKYFALL
             && !protected
             && crate::rules::sacred_beast_element(formation).is_none()
             && self.view.covered_passives.iter().any(|passive| {
                 &passive.owner == self.previous
                     && passive.formation_id.as_deref() != Some("empty-city")
             })
+            && !(self.view.rule_version == crate::domain::RuleVersion::Test
+                && self.state.is_some_and(|state| {
+                    hero::windwalking_applies(state, self.player, base_points)
+                }))
         {
             let team = self.team_of(self.previous);
             return -self.side(self.previous) * self.health_loss(team, points) * 2 / 3;
@@ -1430,12 +1511,10 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
     }
 
     fn attack_points(&self, formation: &str, cards: &[CardInstanceId]) -> Option<i32> {
-        if let Some(value) =
-            crate::rules::dual::modified_points(self.state?, self.player, formation)
-        {
-            return Some(value as i32);
-        }
         let plan = self.attack_plan(formation)?;
+        if self.view.rule_version == crate::domain::RuleVersion::Test {
+            return preview_attack_points(self.state?, self.player, formation, plan, cards).ok();
+        }
         // 規則公式只查自己的選牌和牌面詮釋，以及攻擊目標的公開手牌張數。
         compute_attack_points(
             self.state?,
@@ -1447,13 +1526,17 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
         .ok()
     }
 
-    fn attack_plan(&self, formation: &str) -> Option<&AttackPlanDef> {
-        let registry = self.formations.get_or_init(|| {
+    fn formation_registry(&self) -> &FormationRegistry {
+        self.formations.get_or_init(|| {
             crate::rules::official_formation_registry(
                 self.view.rule_version,
                 &self.view.enabled_rule_modules,
             )
-        });
+        })
+    }
+
+    fn attack_plan(&self, formation: &str) -> Option<&AttackPlanDef> {
+        let registry = self.formation_registry();
         match &registry.effect_for(registry.formation(formation)?)?.plan {
             EffectPlan::Attack(plan) => Some(plan),
             EffectPlan::ActiveSpell(_) | EffectPlan::PassiveSpell(_) => None,

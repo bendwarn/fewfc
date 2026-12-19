@@ -848,3 +848,6 @@ fn legacy_meteor_step_lowers_the_threshold_but_counts_the_original_pattern() {
         }
     }
 }
+
+#[path = "test_version_computer.rs"]
+mod computer;

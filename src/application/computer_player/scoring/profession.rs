@@ -1,6 +1,6 @@
 use super::{Scoring, hand::HandComposition};
 use crate::domain::{CardInstanceId, Element, JianghuStateKind, PlayerId, ProfessionId};
-use crate::rules::{hero, jianghu, profession};
+use crate::rules::{dual, hero, jianghu, profession};
 
 impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     pub(super) fn profession_of(&self, owner: &PlayerId) -> Option<&ProfessionId> {
@@ -34,6 +34,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         self.profession_value_with_hand(self.player, profession, &kept)
             - previous_value
             - self.side(self.next) * poison_change
+            + self.school_hand_value(Some(profession), &kept)
+            - self.school_hand_value(prior, &kept)
     }
 
     pub(super) fn profession_opportunity(
@@ -45,7 +47,19 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     ) -> i32 {
         let legendary = profession::is_legendary(id);
         let role = id.as_str();
+        if matches!(role, dual::BATTLE_MAGE | dual::WAR_SEEKER) {
+            return self.profession_defence(owner, hero::WARRIOR_ID);
+        }
+        let revised = self.view.rule_version == crate::domain::RuleVersion::Test;
         if !legendary
+            && !(revised
+                && matches!(
+                    role,
+                    dual::SHADOW_SEEKER
+                        | dual::ILLUSION_WALKER
+                        | dual::MAGE_MESMER
+                        | jianghu::INK_SEEKER_ID
+                ))
             && !hero::is_first_tier(id)
             && !matches!(role, hero::WAR_GOD_ID | jianghu::POISONER_ID)
         {
@@ -71,9 +85,13 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         let draws = self
             .state
             .map_or(2, |state| {
-                state
-                    .base_draw
-                    .min(state.hand_limit.saturating_sub(cards.len()))
+                if revised {
+                    crate::rules::base::turn_draw_count(state, owner, cards.len()).saturating_sub(1)
+                } else {
+                    state
+                        .base_draw
+                        .min(state.hand_limit.saturating_sub(cards.len()))
+                }
             })
             .min(5)
             * usize::from(!self.status_on(owner, "CannotDraw"));
@@ -112,6 +130,86 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             0
         };
         let opportunity = match role {
+            // 轉職要花一次主行動，依付完牌後下一回合可用的招式估值。
+            dual::SHADOW_SEEKER => {
+                let high = super::hand::ELEMENTS.map(|e| {
+                    cards
+                        .iter()
+                        .filter(|&&(element, _)| element == e)
+                        .map(|&(_, level)| level)
+                        .max()
+                        .unwrap_or(0)
+                });
+                let pair = (0..5)
+                    .map(|i| [high[i], high[(i + 1) % 5]])
+                    .filter(|pair| !pair.contains(&0))
+                    .map(|[a, b]| 3 * (a + b))
+                    .max()
+                    .unwrap_or(0);
+                let full = HandComposition::new(cards.iter().copied()).generating_recovery();
+                let points = (pair.max(full) + 1) / 2;
+                let drain = if rival_ahead {
+                    self.health_change(self.team_of(owner), points)
+                        + self.health_loss(self.team_of(previous), points)
+                } else {
+                    0
+                };
+                let bind = if rival_behind && super::schools::can_bind(&cards) {
+                    self.health_loss(self.team_of(next), 15) + self.hand_size(next) * 3
+                } else {
+                    0
+                };
+                drain.max(bind) / 2
+            }
+            dual::ILLUSION_WALKER if rival_ahead => {
+                let sword = cards
+                    .iter()
+                    .enumerate()
+                    .any(|(i, card)| cards[..i].contains(card));
+                if sword {
+                    self.profession_attack_opportunity(previous, 20) + self.sword_value(owner) / 2
+                } else {
+                    6 * i32::from(counter)
+                }
+            }
+            dual::MAGE_MESMER if rival_ahead && cards.len() + draws >= 2 => {
+                let best = super::hand::ELEMENTS
+                    .into_iter()
+                    .map(|e| self.estimated_attack_points(Some(e), 12, None))
+                    .max()
+                    .unwrap_or(0);
+                self.profession_attack_opportunity(previous, best)
+                    + 6 * i32::from(level_count(1) > 0)
+            }
+            jianghu::INK_SEEKER_ID | jianghu::BOOK_IMMORTAL_ID if revised && rival_ahead => {
+                let book = role == jianghu::BOOK_IMMORTAL_ID;
+                let pool = self.profession_draw_pool(owner, draws);
+                let chance = |rank| {
+                    filling_chance(
+                        level_count(rank),
+                        1,
+                        draws,
+                        if rank == 5 { 0.16 } else { 0.2 },
+                        pool.as_deref(),
+                        |(_, level)| level == rank,
+                    )
+                };
+                let wind = self.profession_attack_opportunity(previous, 10)
+                    + 6 * i32::from(cards.iter().any(|&(e, level)| {
+                        matches!(e, Element::Wood | Element::Water) && level != 3
+                    }));
+                let water =
+                    self.profession_attack_opportunity(previous, 5) + if book { 12 } else { 5 };
+                let heaven = if book {
+                    self.health_loss(self.team_of(previous), 20) * 2 / 3
+                } else {
+                    0
+                };
+                // 每回合只能出一招，估算備用扇法補上沒有主力牌的機會。
+                let attack =
+                    chance(3) * f64::from(wind) + (1.0 - chance(3)) * chance(1) * f64::from(water);
+                (chance(5) * f64::from(heaven)).max(attack).round() as i32 + 6 * i32::from(book)
+            }
             hero::WARRIOR_ID if rival_ahead => {
                 let metal = element_count(Element::Metal);
                 5 * i32::from(metal > 0) + (self.shield(previous) / 8).min(10)

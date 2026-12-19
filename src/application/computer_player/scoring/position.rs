@@ -441,6 +441,19 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                     * match status.kind.as_str() {
                         "DivineCalculation" => 16,
                         "GaleRain" => -6,
+                        crate::rules::dual::PROTECTION => self.sword_value(owner),
+                        crate::rules::dual::DRAW_PENALTY if owner == self.player => {
+                            self.draw_adjustment(0, -1)
+                        }
+                        "JianghuFanBeyondHeaven"
+                            if self.view.rule_version == crate::domain::RuleVersion::Test =>
+                        {
+                            if self.status_on(owner, crate::rules::dual::PROTECTION) {
+                                0
+                            } else {
+                                self.side(owner) * self.delayed_fan_pressure(owner)
+                            }
+                        }
                         "JianghuFanBeyondHeaven" => -(status.value.unwrap_or(20).max(0) * 3 / 2),
                         YANG_AURA_STATUS => {
                             self.yang_aura_value(owner, self.elemental_attack_before_reply(owner))
@@ -520,13 +533,15 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .iter()
             .map(|history| self.side(&history.player) * Self::star_progress(history.stars.len()))
             .sum::<i32>();
-        let totems = self
-            .view
+        active + progress + self.totem_value()
+    }
+
+    pub(super) fn totem_value(&self) -> i32 {
+        self.view
             .totems
             .iter()
             .map(|totem| self.side(&totem.player) * 10)
-            .sum::<i32>();
-        active + progress + totems
+            .sum()
     }
 
     pub(super) fn star_progress(count: usize) -> i32 {
