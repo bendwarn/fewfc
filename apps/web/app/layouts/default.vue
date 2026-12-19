@@ -3,6 +3,8 @@
     :display-name="session.displayName.value"
     :connection-state="notifications.connectionState.value"
     :notifications="visibleNotifications"
+    :retained-notifications="notifications.notifications.value"
+    :current-game-id="currentGameId"
     @home="open('/rooms')"
     @navigate="open"
     @logout="logout"
@@ -19,10 +21,9 @@ const router = useRouter()
 const route = useRoute()
 const session = usePlayerSession()
 const notifications = usePlayerNotifications()
+const currentGameId = computed(() => typeof route.params.gameId === 'string' ? route.params.gameId : undefined)
 const visibleNotifications = computed(() => notifications.visibleNotifications.value.filter(notification => (
-  typeof route.params.gameId !== 'string'
-    || notification.gameId !== route.params.gameId
-    || notification.kind === 'seatPromoted'
+  notification.gameId !== currentGameId.value || notification.kind === 'seatPromoted'
 )))
 
 provide(playerNotificationsKey, notifications)

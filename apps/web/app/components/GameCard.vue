@@ -16,6 +16,7 @@
     :disabled="selectable && disabled ? true : undefined"
     :role="selectable ? undefined : 'img'"
     :aria-label="accessibleLabel"
+    :aria-description="interpretation?.description"
     :aria-pressed="selectable ? selected : undefined"
     :aria-keyshortcuts="selectable ? shortcut : undefined"
     @click="activate"
@@ -96,7 +97,7 @@ const attrs = useAttrs()
 const imageFailed = ref(false)
 const previewVisible = ref(false)
 const suppressNextClick = ref(false)
-const interpretation = computed(() => props.card
+const interpretation = computed(() => !props.hidden && props.card
   ? cardInterpretationBadge(props.card, props.interpretations)
   : null)
 const imagePath = computed(() => props.hidden
@@ -105,8 +106,8 @@ const imagePath = computed(() => props.hidden
 const accessibleLabel = computed(() => {
   if (props.hidden) return '牌背'
   const parts = [props.card?.label ?? '一張牌']
-  if (interpretation.value) parts.push(interpretation.value.description)
-  if (props.selected) parts.push('已選')
+  if (interpretation.value) parts.push(interpretation.value.label)
+  if (props.selected && !props.selectable) parts.push('已選')
   return parts.join('。')
 })
 

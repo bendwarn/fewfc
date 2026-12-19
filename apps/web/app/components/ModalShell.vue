@@ -29,6 +29,7 @@
         tabindex="-1"
         @keydown="handleKeydown"
       >
+        <slot name="summary" />
         <template v-if="minimizable">
           <div class="modal-shell-toolbar">
             <button

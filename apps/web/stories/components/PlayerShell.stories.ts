@@ -2,8 +2,13 @@ import preview from '../../.storybook/preview'
 import { useColorTheme } from '../../.storybook/mocks/useColorTheme'
 import { onBeforeUnmount } from 'vue'
 import { expect, fn, userEvent, within } from 'storybook/test'
+import type { PlayerNotification } from '#shared/game-room'
 import PlayerShell from '~/components/PlayerShell.vue'
 import LobbyScreen from '~/components/LobbyScreen.vue'
+
+const turn: PlayerNotification = {
+  id: 'turn-1', gameId: 'wood-duel', kind: 'yourTurn', message: '好友切磋：輪到你的回合。', createdAt: '2026-10-23T00:00:00Z',
+}
 
 const meta = preview.meta({
   title: '共用/玩家導覽與通知',
@@ -12,8 +17,12 @@ const meta = preview.meta({
   args: {
     displayName: '小明', connectionState: 'connected',
     notifications: [
-      { id: 'turn-1', gameId: 'wood-duel', kind: 'yourTurn', message: '好友切磋：輪到你的回合。', createdAt: '2026-10-23T00:00:00Z' },
+      turn,
       { id: 'removed-1', gameId: 'old-room', kind: 'removed', message: '你已離開原來的房間。', createdAt: '2026-10-23T00:00:00Z' },
+    ],
+    retainedNotifications: [
+      turn,
+      { id: 'start-1', gameId: 'fire-duel', kind: 'gameStarted', message: '「五行擂臺」已開始。', createdAt: '2026-10-22T23:30:00Z' },
     ],
     onHome: fn(), onNavigate: fn(), onLogout: fn(), onOpenNotification: fn(), onDismiss: fn(),
   },
@@ -34,6 +43,56 @@ export const Dark = meta.story({
     },
     template: '<story />',
   })],
+})
+export const NotificationList = meta.story({
+  args: { notifications: [], currentGameId: 'fire-duel' },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const trigger = canvas.getByRole('button', { name: '檢視通知，2 則' })
+    await userEvent.click(trigger)
+    const list = canvas.getByRole('region', { name: '房間通知' })
+    await expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    await expect(within(list).getByRole('button', { name: /五行擂臺.*目前房間/ })).toBeDisabled()
+    await expect(list.querySelector('time')).toHaveAttribute('datetime', turn.createdAt)
+    await userEvent.tab()
+    await expect(within(list).getByRole('button', { name: /好友切磋/ })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    await expect(trigger).toHaveFocus()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(args.onDismiss).not.toHaveBeenCalled()
+    await userEvent.click(trigger)
+    await userEvent.tab()
+    await userEvent.tab()
+    await expect(canvas.getByRole('button', { name: '小明的玩家選單' })).toHaveFocus()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(trigger)
+    await userEvent.click(canvas.getByRole('button', { name: /好友切磋.*進入房間/ }))
+    await expect(args.onOpenNotification).toHaveBeenCalledWith(turn.gameId)
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  },
+})
+export const ManyNotifications = meta.story({
+  args: {
+    notifications: [],
+    retainedNotifications: Array.from({ length: 100 }, (_, index) => ({
+      ...turn,
+      id: `turn-${index}`,
+      gameId: `room-${index}`,
+      message: `「週末好友切磋第 ${100 - index} 桌」輪到你行動。`,
+      createdAt: new Date(Date.parse(turn.createdAt) - index * 60_000).toISOString(),
+    })),
+  },
+})
+export const EmptyNotifications = meta.story({
+  args: { notifications: [], retainedNotifications: [] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const trigger = canvas.getByRole('button', { name: '檢視通知，0 則' })
+    await userEvent.click(trigger)
+    await expect(canvas.getByText('目前沒有通知')).toBeVisible()
+    await userEvent.click(canvas.getByRole('heading', { name: '大廳' }))
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  },
 })
 export const Interactions = meta.story({
   play: async ({ canvasElement, args }) => {

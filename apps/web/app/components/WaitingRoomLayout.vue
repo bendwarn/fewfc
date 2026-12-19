@@ -66,8 +66,8 @@ const mobile = useMediaQuery('(max-width: 600px)')
 .waiting-overlay .waiting-members > .joined { border-color: var(--app-accent); color: var(--app-text); }
 .waiting-overlay .waiting-members small, .waiting-observers small { font-size: 11px; color: var(--app-text-muted); }
 .waiting-overlay .waiting-members button, .waiting-observers > span button { min-height: 28px; border: 0; background: transparent; font-size: 11px; color: var(--app-danger); }
-.waiting-observers { display: grid; gap: 10px; }
-.waiting-observers h3 { margin: 0; font-size: 13px; }
+.waiting-observer-pages, .waiting-observers { display: grid; gap: 10px; }
+.waiting-observer-pages h3 { margin: 0; font-size: 13px; }
 .waiting-observers > span { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px; border: 1px solid var(--ui-glass-stroke); border-radius: 12px; background: var(--app-surface-muted); font-size: 12px; }
 .waiting-observers > span button { margin-left: auto; }
 .waiting-overlay .result-actions { display: flex; flex-direction: column-reverse; gap: 12px; margin: 0; }

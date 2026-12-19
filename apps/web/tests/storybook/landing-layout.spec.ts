@@ -33,7 +33,19 @@ for (const theme of ['light', 'dark']) {
   }
 }
 
-for (const width of [1366, 390]) {
+test('the last notification is reachable in a full list on a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 })
+  await page.goto(story('共用-玩家導覽與通知', 'many-notifications'))
+  await page.getByRole('button', { name: '檢視通知，100 則' }).click()
+  const panel = page.getByRole('region', { name: '房間通知' })
+  const last = panel.getByRole('button', { name: /第 1 桌/ })
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toBeInViewport({ ratio: 1 })
+  await expect(panel.getByRole('heading')).toBeInViewport({ ratio: 1 })
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+for (const width of [1366, 390, 320]) {
   test(`shared player menu and notifications remain reachable at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto(story('共用-玩家導覽與通知', 'dark'))
@@ -46,6 +58,16 @@ for (const width of [1366, 390]) {
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
     await expect(page.getByRole('button', { name: /好友切磋：輪到你的回合/ })).toBeInViewport()
     await expect(page.getByRole('status')).toHaveText('你已離開原來的房間。')
+    const bell = page.getByRole('button', { name: '檢視通知，2 則' })
+    await bell.click()
+    const panel = page.getByRole('region', { name: '房間通知' })
+    await expect(panel).toBeInViewport({ ratio: 1 })
+    await expect(panel.getByRole('button', { name: /五行擂臺/ })).toBeInViewport()
+    await expect(panel.getByRole('status')).toHaveText('你已離開原來的房間。')
+    await expect(page.getByRole('button', { name: /好友切磋：輪到你的回合/ })).toHaveCount(1)
+    await trigger.click()
+    await expect(panel).toBeHidden()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 }

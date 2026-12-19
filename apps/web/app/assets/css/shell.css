@@ -13,9 +13,24 @@
 .profile-button { @apply flex min-w-0 items-center gap-2; max-width: min(260px, 40vw); padding: 5px 11px 5px 5px; border: 1px solid var(--ui-glass-stroke); border-radius: 999px; background: var(--ui-glass-fill); box-shadow: inset 0 1px rgba(255,255,243,.3); }
 .profile-button > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-avatar { @apply grid size-[34px] place-items-center shrink-0 rounded-full font-extrabold; background: var(--app-accent); color: var(--app-on-accent); }
-.profile-menu { @apply absolute right-0 top-[calc(100%+10px)] z-30 grid min-w-44 overflow-hidden p-1.5; border: 1px solid var(--ui-glass-stroke); border-radius: 18px; background: var(--ui-popover-fill); box-shadow: var(--ui-glass-shadow); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
+.profile-menu, .notification-panel { @apply absolute right-0 top-[calc(100%+10px)] z-30 grid min-w-44 p-1.5; border: 1px solid var(--ui-glass-stroke); border-radius: 18px; box-shadow: var(--ui-glass-shadow); }
+.profile-menu { overflow: hidden; background: var(--ui-popover-fill); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
 .profile-menu button { @apply min-h-11 rounded-xl border-0 bg-transparent px-4 py-2.5 text-left text-xs hover:text-gold-light; color: var(--app-text); }
-.profile-menu button:hover, .profile-menu button:focus-visible { background: var(--app-accent-soft); }
+.profile-menu button:hover, .profile-menu button:focus-visible, .notification-panel button:enabled:is(:hover, :focus-visible) { background: var(--app-accent-soft); }
+.notification-trigger { @apply relative grid size-9 place-items-center rounded-full; border: 1px solid var(--ui-glass-stroke); background: var(--ui-glass-fill); color: var(--app-text); }
+.notification-trigger:hover, .notification-trigger[aria-expanded="true"] { border-color: var(--app-accent); color: var(--app-accent-strong); }
+.notification-trigger > span { @apply absolute -right-2 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold; background: var(--app-accent); color: var(--app-on-accent); }
+.notification-panel { @apply w-[min(360px,calc(100vw-32px))] max-h-[calc(100dvh-100px)] grid-rows-[auto_minmax(0,1fr)] overflow-clip; background: var(--app-surface-raised); color: var(--app-text); }
+.notification-panel h2 { @apply mx-3 border-b border-line pb-3 pt-2 font-serif text-base font-bold; }
+.notification-panel p { @apply px-4 py-6 text-center text-sm text-muted; overflow-wrap: anywhere; }
+.notification-panel li p { @apply px-3 py-3 text-left; }
+.notification-panel ul { @apply mt-1 min-h-0 overflow-y-auto overscroll-contain; }
+.notification-panel li + li { @apply border-t border-line; }
+.notification-panel button { @apply grid w-full grid-cols-[1fr_auto] items-center gap-2 rounded-xl px-3 py-3 text-left text-xs text-gold-light; }
+.notification-panel button:focus-visible { outline: 2px solid var(--app-accent-strong); outline-offset: -2px; }
+.notification-panel strong { @apply col-span-2 text-sm; color: var(--app-text); overflow-wrap: anywhere; }
+.notification-panel button:disabled { cursor: default; opacity: 1; }
+.notification-panel time, .notification-panel button:disabled { color: var(--app-text-muted); }
 .notification-stack { @apply fixed top-24 right-5 z-30 grid w-[min(360px,calc(100vw-32px))] gap-2; }
 .notification-item { @apply grid grid-cols-[minmax(0,1fr)_40px] overflow-hidden; border: 1px solid var(--ui-glass-stroke); border-radius: 18px; background: var(--ui-popover-fill); box-shadow: var(--ui-glass-shadow); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
 .notification-main { @apply grid min-w-0 gap-2 border-0 bg-transparent p-4 text-left; overflow-wrap: anywhere; }
@@ -37,13 +52,14 @@
 .sr-only { @apply absolute size-px overflow-hidden whitespace-nowrap; clip: rect(0, 0, 0, 0); }
 
 @media (max-width: 600px) {
-  .site-header { min-height: 68px; padding: 8px 12px; }
+  .site-header { min-height: 68px; padding: 8px 12px; gap: 10px; }
   .app-shell:has(> .game-page) .site-header { min-height: 48px; padding: 4px 10px; }
   .brand-banner { width: min(48vw, 210px); }
   .app-shell:has(> .game-page) .brand-banner { width: min(39vw, 150px); max-height: 38px; }
+  .header-actions { gap: 10px; }
   .connection, .profile-button > span:nth-child(2) { display: none; }
   .notification-stack { top: 76px; right: 16px; }
 }
 
-:is(.primary-button, .secondary-button, .ghost-button, .profile-button, .notification-dismiss, .notification-main):focus-visible { outline: 2px solid var(--app-accent-strong); outline-offset: 3px; }
+:is(.primary-button, .secondary-button, .ghost-button, .profile-button, .notification-trigger, .notification-dismiss, .notification-main):focus-visible { outline: 2px solid var(--app-accent-strong); outline-offset: 3px; }
 .notification-dismiss:hover, button.notification-main:hover { background: var(--app-accent-soft); }

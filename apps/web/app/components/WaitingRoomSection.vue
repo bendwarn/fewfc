@@ -4,7 +4,7 @@
       <strong>{{ label }}</strong>
       <span>{{ summary }}</span>
     </button>
-    <ModalShell v-if="open" :open="open" :aria-label="label" initial-focus-selector="summary, .waiting-observers h3" panel-class="waiting-dialog" @close="open = false">
+    <ModalShell v-if="open" :open="open" :aria-label="label" initial-focus-selector="summary, .waiting-observer-pages h3" panel-class="waiting-dialog" @close="open = false">
       <slot />
       <button class="primary-button" type="button" @click="open = false">完成</button>
     </ModalShell>

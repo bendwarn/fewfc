@@ -31,6 +31,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import GameCard from './GameCard.vue'
+import { gameResultText } from '~/lib/battlefield-presentation'
 import type { PublicCard, PublicCardRefs, PublicGameState, TeamId } from '~/types/fewfc'
 
 const props = defineProps<{
@@ -40,25 +41,7 @@ const props = defineProps<{
   animate?: boolean
 }>()
 
-const resultText = computed(() => {
-  const conclusion = props.state.gameConclusion
-  if (conclusion?.outcome.type === 'winner') {
-    return `${props.teamLabel(conclusion.outcome.team)} 勝利`
-  }
-
-  if (conclusion?.outcome.type === 'draw') return '平局'
-
-  if (props.state.fiveStarAlignment) {
-    return `五星連珠 · ${props.teamLabel(props.state.fiveStarAlignment.team)} 勝利`
-  }
-
-  if (props.state.winnerTeam) return `${props.teamLabel(props.state.winnerTeam)} 勝利`
-
-  const aliveTeams = props.state.hp.filter((entry) => entry.hp > 0)
-  if (aliveTeams.length === 1) return `${props.teamLabel(aliveTeams[0]!.team)} 勝利`
-
-  return '戰局結束'
-})
+const resultText = computed(() => gameResultText(props.state, props.teamLabel))
 
 const endReasonText = computed(() => {
   const conclusion = props.state.gameConclusion

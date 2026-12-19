@@ -6,6 +6,7 @@
     <div class="route-state-content"><h1>{{ roomRouteError }}</h1><button class="primary-button" type="button" @click="returnToLobby">返回大廳</button></div>
   </main>
   <main v-else class="game-page" :data-in-game="!roomWaiting">
+    <div class="sr-only" role="status" aria-atomic="true">{{ waitingAnnouncement }}</div>
     <p v-if="invalidCompetitionMode" class="form-error" role="alert">
       競賽房間資訊無法確認，已停用房間管理操作。
       <button class="ghost-button" type="button" :disabled="game.isLoading.value" @click="game.refreshOnlineGame()">
@@ -58,7 +59,7 @@
       :class="{ 'battle-scene': !roomWaiting }"
       :style="roomWaiting ? undefined : battleLayoutStyle"
     >
-        <div class="battlefield-nav" aria-label="戰局導覽">
+        <div class="battlefield-nav" role="navigation" aria-label="戰局導覽">
           <NuxtLink
             v-if="competitionReturnPath"
             class="back-button battlefield-back"
@@ -87,6 +88,7 @@
           ref="battlefield"
           :state="state"
           :display-names="displayNames"
+          :latest-event="latestVisibleEvent"
           :anchor-player="ownPlayer || null"
           mode="live"
           :selected-card-ids="game.selectedCards.value"
@@ -126,7 +128,7 @@
                 class="turn-controls battle-turn-controls"
               >
                 <p v-if="game.isLoading.value" class="action-processing">處理中</p>
-                <p v-else-if="game.errorMessage.value" class="action-error">
+                <p v-else-if="game.errorMessage.value" class="action-error" role="alert">
                   {{ game.errorMessage.value }}
                 </p>
 
@@ -141,7 +143,6 @@
                       :key="`pouch-${pouchAction.label}`"
                       type="button"
                       :title="pouchAction.detail || undefined"
-                      :aria-label="labelWithDetail(pouchAction.label, pouchAction.detail)"
                       :aria-keyshortcuts="shortcutLabel(ABILITY_SHORTCUT_KEYS, abilityIndex)"
                       data-keyboard-shortcut="ability"
                       :disabled="!roomConnected || game.isLoading.value"
@@ -158,7 +159,7 @@
                       :key="playableAbilityKey(ability)"
                       type="button"
                       :title="playableActionDetail(ability) || undefined"
-                      :aria-label="playableActionAccessibleLabel(ability)"
+                      :aria-label="playableActionIdentity(ability)"
                       :aria-keyshortcuts="shortcutLabel(
                         ABILITY_SHORTCUT_KEYS,
                         directAbilityShortcutOffset + abilityIndex,
@@ -184,7 +185,6 @@
                         class="spirit-level-trigger"
                         type="button"
                         :title="playableActionDetail(darkSpiritPicker.representative) || undefined"
-                        :aria-label="playableActionAccessibleLabel(darkSpiritPicker.representative)"
                         :aria-keyshortcuts="shortcutLabel(
                           ABILITY_SHORTCUT_KEYS,
                           darkSpiritShortcutIndex,
@@ -218,7 +218,7 @@
                           type="button"
                           role="menuitem"
                           :title="playableActionDetail(ability) || undefined"
-                          :aria-label="labelWithDetail(`暗靈：指定為 ${ability.declaredLevel} 級`, playableActionDetail(ability))"
+                          :aria-label="`暗靈：指定為 ${ability.declaredLevel} 級`"
                           @mouseenter="showActionDetail(ability)"
                           @mouseleave="hideActionDetail"
                           @focus="showActionDetail(ability)"
@@ -241,7 +241,6 @@
                         class="spirit-level-trigger splendor-level-trigger"
                         type="button"
                         :title="playableActionDetail(splendorPicker.representative) || undefined"
-                        :aria-label="playableActionAccessibleLabel(splendorPicker.representative)"
                         :aria-keyshortcuts="shortcutLabel(
                           ABILITY_SHORTCUT_KEYS,
                           splendorShortcutIndex,
@@ -275,7 +274,7 @@
                           type="button"
                           role="menuitem"
                           :title="playableActionDetail(ability) || undefined"
-                          :aria-label="labelWithDetail(`絢爛：指定為 ${ability.declaredLevel} 級`, playableActionDetail(ability))"
+                          :aria-label="`絢爛：指定為 ${ability.declaredLevel} 級`"
                           @mouseenter="showActionDetail(ability)"
                           @mouseleave="hideActionDetail"
                           @focus="showActionDetail(ability)"
@@ -291,7 +290,6 @@
                       class="retrieve-action"
                       type="button"
                       :title="discardRetrievalDetail || undefined"
-                      :aria-label="labelWithDetail('棄牌回收', discardRetrievalDetail)"
                       :aria-keyshortcuts="shortcutLabel(
                         ABILITY_SHORTCUT_KEYS,
                         discardRetrievalShortcutIndex,
@@ -323,7 +321,7 @@
                       :key="`${action.type}:${action.id}:${action.cards.join('-')}:${action.type === 'performFormation' ? `${action.starSubstitution?.card ?? 'printed'}:${action.matchOption?.role ?? 'default'}:${action.matchOption?.card ?? ''}` : 'profession'}`"
                       type="button"
                       :title="playableActionDetail(action) || undefined"
-                      :aria-label="playableActionAccessibleLabel(action)"
+                      :aria-label="playableActionIdentity(action)"
                       :aria-keyshortcuts="shortcutLabel(ACTION_SHORTCUT_KEYS, actionIndex)"
                       data-keyboard-shortcut="action"
                       @mouseenter="showActionDetail(action)"
@@ -363,10 +361,11 @@
                 <p v-if="actionDetail" class="action-detail battle-action-note">{{ actionDetail }}</p>
               </div>
           </template>
-          <template #overlay>
+          <template #overlay="{ battleContext }">
 
           <RoomChoiceDialog
             v-if="virtualFormationCardDraft"
+            :battle-context="battleContext"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             labelledby="virtual-formation-card-title"
@@ -427,6 +426,7 @@
 
           <RoomChoiceDialog
             v-if="state.status === 'Preparing' && game.interaction.value.canChooseInitialPouch"
+            :battle-context="battleContext"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             aria-label="選擇初始錦囊"
@@ -448,6 +448,7 @@
 
           <RoomChoiceDialog
             v-if="secretStrategyDraft"
+            :battle-context="battleContext"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             :aria-label="`秘計‧${strategyLabel(secretStrategyOptionStrategy(secretStrategyDraft))}：選擇輸入`"
@@ -548,6 +549,7 @@
           <RoomChoiceDialog
             v-if="pouchChoiceKind && !detailsOpen"
             :key="state.pendingChoice?.visibility === 'visible' ? state.pendingChoice.choiceId : pouchChoiceKind"
+            :battle-context="battleContext"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             :aria-label="pouchChoiceKind === 'chain' ? '連環：選擇錦囊' : '牽羊：交換牌'"
@@ -636,6 +638,7 @@
               && viewer === state.pendingChoice.player
               && !detailsOpen"
             :key="state.pendingChoice.choiceId"
+            :battle-context="battleContext"
             :clock="game.operationClock.value"
             :player-label="playerLabel"
             :aria-label="pendingChoiceLabel(state.pendingChoice)"
@@ -854,13 +857,14 @@
             </template>
 
             <template #side>
-                <div class="waiting-members">
+                <div class="waiting-members" role="list" aria-label="玩家席位">
                   <span
-                    v-for="player in onlinePlayers"
+                    v-for="(player, index) in onlinePlayers"
+                    role="listitem"
                     :key="player"
                     :class="{ joined: Boolean(memberForPlayer(player)) || previewComputerSeat(player) }"
                   >
-                    <span class="seat-name">{{ playerLabel(player) }}</span>
+                    <span class="seat-name">{{ displayNames[player] ?? `席位 ${index + 1}` }}</span>
                     <small>{{ previewComputerSeat(player) ? '開局時由電腦補位' : waitingMemberStatus(memberForPlayer(player)) }}</small>
                     <button
                       v-if="ordinaryRoomMode && isRoomOwner && memberForPlayer(player) && !memberForPlayer(player)?.owner"
@@ -884,21 +888,23 @@
                   label="觀戰者"
                   :summary="`${onlineMetadata.observers.length} 位候補`"
                 >
-                  <div class="waiting-observers">
+                  <div class="waiting-observer-pages">
                     <RoomPages :items="onlineMetadata.observers" label="觀戰者分頁" :mobile-size="5">
                       <template #heading><h3 tabindex="-1">觀戰者（依候補順序）</h3></template>
                       <template #default="{ items }">
-                        <span v-for="observer in items" :key="observer.userId">
-                          <span>{{ observer.displayName }}</span>
-                          <small>{{ observer.connected ? '已連線' : '離線' }}</small>
-                          <button
-                            v-if="isRoomOwner"
-                            type="button"
-                            :aria-label="`移除 ${observer.displayName}`"
-                            :disabled="game.isLoading.value"
-                            @click="removeWaitingPlayer(observer.userId)"
-                          >移除</button>
-                        </span>
+                        <div class="waiting-observers" role="list" aria-label="觀戰者候補順序">
+                          <span v-for="observer in items" :key="observer.userId" role="listitem">
+                            <span>{{ observer.displayName }}</span>
+                            <small>{{ observer.connected ? '已連線' : '離線' }}</small>
+                            <button
+                              v-if="isRoomOwner"
+                              type="button"
+                              :aria-label="`移除 ${observer.displayName}`"
+                              :disabled="game.isLoading.value"
+                              @click="removeWaitingPlayer(observer.userId)"
+                            >移除</button>
+                          </span>
+                        </div>
                       </template>
                     </RoomPages>
                   </div>
@@ -1031,6 +1037,7 @@ import { sheepReturnCards } from '~/lib/pouch-choice'
 import { useLayoutNotifications } from '~/lib/player-notifications-context'
 import { useRulesCatalog } from '~/lib/rules-catalog'
 import { presentApiError } from '~/lib/api-error-presentation'
+import { waitingRoomAnnouncement } from '~/lib/room-accessibility'
 import { competitionWaitingMemberStatus } from '~/lib/competition-ready'
 import { abilityLevelPicker } from '~/lib/ability-level-picker'
 import { battleRecordContentRevision, scrollBattleRecordToLatest } from '~/lib/battle-record-scroll'
@@ -1574,7 +1581,12 @@ const waitingStatusText = computed(() => `${onlineMetadata.value?.members.length
 const currentMember = computed(() => onlineMetadata.value?.members.find(
   (member) => member.userId === session.userId.value,
 ))
-watch(onlineMetadata, (metadata) => {
+const waitingAnnouncement = ref('')
+watch(onlineMetadata, (metadata, previous) => {
+  const change = waitingRoomAnnouncement(previous, metadata, competitionRoomMode.value)
+  if (change || !roomWaiting.value || metadata?.gameId !== previous?.gameId) {
+    waitingAnnouncement.value = change
+  }
   viewer.value = metadata?.members.find(member => member.userId === session.userId.value)?.player
     ?? 'observer'
 })
@@ -2308,14 +2320,6 @@ function playableActionIdentity(action: PlayableAction): string {
     if (action.declaredLevel !== null) parts.push(`宣告等級：${action.declaredLevel}`)
   }
   return parts.length ? `${playableActionName(action)}；${parts.join('；')}` : playableActionName(action)
-}
-
-function labelWithDetail(label: string, detail: string): string {
-  return detail ? `${label}；${detail}` : label
-}
-
-function playableActionAccessibleLabel(action: PlayableAction): string {
-  return labelWithDetail(playableActionIdentity(action), playableActionDetail(action))
 }
 
 function showActionDetail(action: PlayableAction) {

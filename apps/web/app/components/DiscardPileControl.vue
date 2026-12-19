@@ -1,6 +1,8 @@
 <template>
   <div
     class="discard-pile-control"
+    role="group"
+    :aria-label="owner ? `${ownerLabel || '玩家'}的牌堆` : '共用牌堆'"
     :class="[
       { disabled: unavailable },
       position ? `discard-position-${position}` : '',

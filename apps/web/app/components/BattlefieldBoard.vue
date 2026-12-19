@@ -12,7 +12,11 @@
     :style="battlefieldStyle"
     :aria-label="mode === 'replay' ? '重播戰場（唯讀）' : '五行戰鬥牌對戰桌'"
   >
-    <header class="battle-stage-strip" aria-label="對局狀態">
+    <section class="sr-only" aria-label="戰況摘要">{{ battleSummary }}</section>
+    <div v-if="mode === 'live'" class="sr-only" role="status" aria-atomic="true">
+      <span :key="announcementRevision">{{ announcement }}</span>
+    </div>
+    <header class="battle-stage-strip" role="group" aria-label="對局狀態">
       <div
         class="turn-capsule battle-glass"
         :class="{
@@ -59,6 +63,7 @@
       v-for="seat in seats"
       :key="seat.player"
       class="player-seat battle-glass"
+      role="group"
       :class="[`seat-${seat.position}`, {
         acting: isActing(seat.player),
         'needs-response': decisionPlayer === seat.player,
@@ -169,7 +174,13 @@
         @click.stop="openPlayerDetail(seat.player, $event.currentTarget as HTMLButtonElement)"
       >詳情</button>
 
-      <div v-if="seat.position === 'bottom'" class="hand fan seat-hand" :aria-label="`${playerLabel(seat.player)}的手牌`">
+      <div
+        v-if="seat.position === 'bottom'"
+        class="hand fan seat-hand"
+        role="group"
+        :aria-label="`${playerLabel(seat.player)}的手牌`"
+        :aria-description="`共 ${handCount(seat.player)} 張`"
+      >
         <GameCard
           v-for="(card, index) in cardsFor(seat.player)"
           :key="card.id"
@@ -186,7 +197,7 @@
       </div>
     </div>
 
-    <div v-if="!usesPersonalDeck" class="shared-discard-dock" aria-label="共用牌堆">
+    <div v-if="!usesPersonalDeck" class="shared-discard-dock">
       <DiscardPileControl
         :owner="null"
         :count="sharedCounts.discard"
@@ -243,7 +254,7 @@
       </div>
     </div>
 
-    <slot name="overlay" />
+    <slot name="overlay" :battle-context="battleContext" />
 
     <AnchoredSurface
       v-if="professionTooltipPlayer"
@@ -308,7 +319,7 @@
       :response-required="pendingResponseLabel"
       @respond="emit('respond-to-choice')"
     >
-      <div class="hand-detail-cards">
+      <div class="hand-detail-cards" role="group" aria-label="公開手牌">
         <GameCard v-for="card in activeVisibleHandCards" :key="card.id" :card="card" :interpretations="state.cardInterpretations" />
       </div>
     </BattlefieldDetailLayer>
@@ -362,7 +373,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, watch, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import AnchoredSurface from './AnchoredSurface.vue'
 import BattlefieldDetailLayer from './BattlefieldDetailLayer.vue'
 import CardChoiceMatrix from './CardChoiceMatrix.vue'
@@ -370,9 +381,11 @@ import DiscardPileControl from './DiscardPileControl.vue'
 import GameCard from './GameCard.vue'
 import { presentTotem } from '~/lib/totem-presentation'
 import { pendingDrawStatus, presentPendingChoice } from '~/lib/pending-choice-presentation'
-import type { CardInstanceId, Element, PlayerId, PublicCard, PublicCardRefs, PublicGameState, SpiritKind, TeamId } from '~/types/fewfc'
+import type { BattleRecordEntry, CardInstanceId, Element, PlayerId, PublicCard, PublicCardRefs, PublicGameState, SpiritKind, TeamId } from '~/types/fewfc'
 import { CARD_BACK_IMAGE_PATH, cardElementGlyph } from '~/lib/card-face-presentation'
+import { battleAnnouncement, type BattleStatus } from '~/lib/room-accessibility'
 import {
+  gameResultText,
   lastCompletedTurnDiscardForPlayer,
   latestSharedTurnDiscard,
   personalPileCounts,
@@ -388,6 +401,7 @@ interface CardFlightSnapshot { cardId: number, src: string, left: number, top: n
 
 const props = withDefaults(defineProps<{
   state: PublicGameState
+  latestEvent?: BattleRecordEntry | null
   displayNames: Record<string, string>
   anchorPlayer: PlayerId | null
   mode: 'live' | 'replay'
@@ -540,6 +554,57 @@ const pendingResponseLabel = computed(() => (
     ? pendingChoiceHeadline.value
     : null
 ))
+const battleStatus = computed<BattleStatus>(() => {
+  const state = props.state
+  const hp = teamHpEntries.value
+  const latestEvent = props.latestEvent
+  if (isFinished.value) {
+    const result = gameResultText(state, team => hp.find(entry => entry.team === team)?.label ?? '隊伍')
+    return { turn: result, task: '', hp, latestEvent }
+  }
+  if (state.status === 'Preparing') {
+    const choosing = props.mode === 'live' && state.initialPouchSelection?.remainingPlayers.includes(props.anchorPlayer ?? '')
+    return { turn: '對局準備', task: choosing ? '需要你回應，選擇初始錦囊' : '', hp, latestEvent }
+  }
+  const player = state.currentPlayer ? `回合玩家 ${playerLabel(state.currentPlayer)}` : '等待對局開始'
+  const turn = `第 ${state.turnNumber} 回合，${phaseLabel(state.phase)}，${player}`
+  const myTurn = props.mode === 'live' && state.currentPlayer && state.currentPlayer === props.anchorPlayer
+  let task = ''
+  if (pendingResponseLabel.value) task = `需要你回應，${pendingResponseLabel.value}`
+  else if (myTurn && !state.pendingChoice && !state.pendingRandomness) task = '輪到你行動'
+  const choiceId = state.pendingChoice?.visibility === 'visible' ? state.pendingChoice.choiceId : undefined
+  return { turn, task, hp, latestEvent, choiceId }
+})
+const battleContext = computed(() => {
+  const { turn, hp } = battleStatus.value
+  return [turn, environmentLabel(props.state.environment), ...hp.map(entry => `${entry.label}生命值 ${entry.hp}`)].join('。')
+})
+// 等候提示在房間頁已有自己的即時播報，只在可隨時查閱的摘要補上。
+const battleSummary = computed(() => {
+  const context = battleContext.value
+  const { task } = battleStatus.value
+  if (task) return `${context}。${task}`
+  if (isFinished.value) return context
+  if (props.state.pendingRandomness) return `${context}。伺服器正在洗牌`
+  if (decisionPlayer.value) return `${context}。等待 ${playerLabel(decisionPlayer.value)} 選擇`
+  if (props.state.status === 'Preparing') {
+    const remaining = props.state.initialPouchSelection?.remainingPlayers.map(playerLabel)
+    return remaining?.length ? `${context}。等待 ${remaining.join('、')} 選擇初始錦囊` : `${context}。等待洗牌與發牌`
+  }
+  return context
+})
+const announcement = ref('')
+const announcementRevision = ref(0)
+function announceBattle(current: BattleStatus, previous?: BattleStatus) {
+  if (props.mode !== 'live') return
+  const message = battleAnnouncement(current, previous)
+  if (!message && previous?.task === current.task) return
+  announcement.value = message
+  announcementRevision.value++
+}
+onMounted(() => announceBattle(battleStatus.value))
+watch(battleStatus, announceBattle)
+
 const usesPersonalDeck = computed(() => props.state.enabledRuleModules.includes('personal-deck') || props.state.playerDiscards.length > 0)
 const sharedCounts = computed(() => sharedPileCounts(props.state))
 const sharedFeaturedDiscard = computed(() => latestSharedTurnDiscard(props.state)?.card ?? null)
@@ -808,7 +873,11 @@ function discardUnavailable(owner: PlayerId | null) {
     : props.state.playerDiscards.find(pile => pile.player === owner)?.cards.length ?? 0
   return count === 0 || Boolean(props.state.pendingChoice) || Boolean(props.state.pendingRandomness)
 }
-function playerLabel(player: PlayerId | null): string { return player ? props.displayNames[player] ?? player : '準備開始' }
+function playerLabel(player: PlayerId | null): string {
+  if (!player) return '準備開始'
+  const index = props.state.turnOrder.indexOf(player)
+  return props.displayNames[player] ?? (index >= 0 ? `玩家 ${index + 1}` : '玩家')
+}
 function playerInitial(player: PlayerId) { return playerLabel(player).trim().charAt(0).toUpperCase() || '玩' }
 function teamForPlayer(player: PlayerId): TeamId { return props.state.players.find(candidate => candidate.id === player)?.team ?? '' }
 function teamHp(team: TeamId) { return props.state.hp.find(entry => entry.team === team)?.hp ?? 0 }
@@ -860,11 +929,11 @@ function starLabel(star: NonNullable<ReturnType<typeof teamStar>>) { return { Me
 function environmentLabel(value: Element | null) { return value ? { Metal: '金行', Wood: '木行', Water: '水行', Fire: '火行', Earth: '土行' }[value] : '無環境' }
 function isActing(player: PlayerId) { return props.state.status !== 'Finished' && props.state.currentPlayer === player }
 function seatAriaLabel(player: PlayerId) {
-  const current = isActing(player) ? `，回合玩家，${props.mode === 'live' ? phaseLabel(props.state.phase) : ''}` : ''
+  const current = isActing(player) ? '，回合玩家' : ''
   const decision = decisionPlayer.value === player ? '，目前決策者' : ''
-  return `${playerLabel(player)}，${teamLabel(player)}，職業 ${professionFor(player)?.name ?? '尚未轉職'}，手牌 ${handCount(player)} 張${current}${decision}`
+  return `${playerLabel(player)}，${teamLabel(player)}${current}${decision}`
 }
-function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveEffects: '能力階段', Action: '行動階段', TurnDraw: '抽牌階段', TurnEnd: '回合結束' }[value] ?? value }
+function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveEffects: '能力階段', Action: '行動階段', TurnDraw: '抽牌階段', TurnEnd: '回合結束' }[value] ?? '對局進行中' }
 </script>
 
 <style scoped>

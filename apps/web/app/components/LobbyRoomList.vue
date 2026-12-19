@@ -14,17 +14,19 @@
         <div v-else-if="!items.length" class="room-list-empty"><span aria-hidden="true">✧</span><p>{{ emptyMessage }}</p></div>
         <div v-else class="public-room-list">
           <button
-            v-for="room in visible"
+            v-for="(room, index) in visible"
             :key="room.gameId"
             type="button"
+            :aria-label="`${room.actionLabel} ${room.name}，房碼 ${room.code}${room.hasNotification ? '，有房間通知' : ''}`"
+            :aria-describedby="`${listId}-detail-${index}` + (room.ruleSummary ? ` ${listId}-rules-${index}` : '')"
             :disabled="busy"
             @click="$emit('open', room.gameId)"
           >
             <span class="room-code"><small>房碼</small>{{ room.code }}</span>
             <span class="room-description">
               <strong>{{ room.name }} <span v-if="room.hasNotification" class="notification-dot" role="status" aria-label="有房間通知" /></strong>
-              <small>{{ room.detail }}</small>
-              <small v-if="room.ruleSummary" class="room-rules">{{ room.ruleSummary }}</small>
+              <small :id="`${listId}-detail-${index}`">{{ room.detail }}</small>
+              <small v-if="room.ruleSummary" :id="`${listId}-rules-${index}`" class="room-rules">{{ room.ruleSummary }}</small>
             </span>
             <i>{{ room.actionLabel }} <span aria-hidden="true">→</span></i>
           </button>
@@ -35,11 +37,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import RoomPages from './RoomPages.vue'
 import type { LobbyRoomListItem } from '~/lib/lobby-presentation'
 
+const listId = useId()
 const tall = useMediaQuery('(min-height: 810px)')
 const props = defineProps<{
   heading: string

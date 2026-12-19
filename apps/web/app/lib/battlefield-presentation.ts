@@ -3,6 +3,7 @@ import type {
   PublicCardRefs,
   PublicGameState,
   PublicLastCompletedTurnDiscard,
+  TeamId,
 } from '../types/fewfc'
 
 type BattlefieldPileState = Pick<PublicGameState,
@@ -55,4 +56,24 @@ export function latestSharedTurnDiscard(
   return state.lastCompletedTurnDiscards.find(
     entry => entry.turnNumber === latestCompletedTurn,
   ) ?? null
+}
+
+export function gameResultText(state: PublicGameState, teamLabel: (team: TeamId) => string): string {
+  const conclusion = state.gameConclusion
+  if (conclusion?.outcome.type === 'winner') {
+    return `${teamLabel(conclusion.outcome.team)} 勝利`
+  }
+
+  if (conclusion?.outcome.type === 'draw') return '平局'
+
+  if (state.fiveStarAlignment) {
+    return `五星連珠 · ${teamLabel(state.fiveStarAlignment.team)} 勝利`
+  }
+
+  if (state.winnerTeam) return `${teamLabel(state.winnerTeam)} 勝利`
+
+  const aliveTeams = state.hp.filter((entry) => entry.hp > 0)
+  if (aliveTeams.length === 1) return `${teamLabel(aliveTeams[0]!.team)} 勝利`
+
+  return '戰局結束'
 }
