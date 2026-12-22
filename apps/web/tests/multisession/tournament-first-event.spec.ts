@@ -516,7 +516,7 @@ async function finishGameThroughPlayerActions(players: readonly Player[]) {
 
     const action = await selectFirstPlayableMainAction(active)
     if (!action) throw new Error('No selectable card offered a legal main action or pass.')
-    const attack = active.page.locator('.action-panel .action-candidates button[title*="進行五行攻擊"]:enabled').first()
+    const attack = active.page.locator('.action-panel .action-candidates button[aria-description*="進行五行攻擊"]:enabled').first()
     const chosenAction = await attack.count() ? attack : action
     const command = active.waitForGameCommandResponse()
     await chosenAction.click()

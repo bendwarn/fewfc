@@ -150,7 +150,7 @@ test('finished rooms retain observers through reset without granting player repl
     await Promise.all([host, guest].map(page => expectTeamHp(page, [1, 1])))
     const active = await host.locator('.playing-card:enabled:not(.hidden)').count() ? host : guest
     await active.locator('.playing-card:enabled:not(.hidden)').first().click()
-    const attack = active.locator('.action-panel .action-candidates button[title*="進行五行攻擊"]')
+    const attack = active.locator('.action-panel .action-candidates button[aria-description*="進行五行攻擊"]')
     await expect(attack).toBeVisible({ timeout: 20_000 })
     const finishedCommand = waitForGameCommand(active, action => action.type === 'performFormation')
     await attack.click()

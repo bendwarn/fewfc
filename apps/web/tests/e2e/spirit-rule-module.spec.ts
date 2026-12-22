@@ -32,6 +32,7 @@ test('a Spirit Skill is usable from the Ability panel and survives reconnect', a
     await host.reload({ waitUntil: 'domcontentloaded' })
     await expect(flyingBlade).toBeEnabled({ timeout: 10_000 })
     const actingSeat = host.locator('.player-seat[aria-current="true"]')
+    await expect(actingSeat.locator('.player-spirit')).toHaveText('金精靈・靈力 2 / 6')
     await actingSeat.getByRole('button', { name: /查看.*的詳細資訊/ }).click()
     const playerDetails = host.getByRole('dialog', { name: /的對局資訊/ })
     await expect(playerDetails).toBeVisible()
@@ -44,6 +45,7 @@ test('a Spirit Skill is usable from the Ability panel and survives reconnect', a
       flyingBlade.click(),
     ])
     expect(skillResponse.ok).toBe(true)
+    await expect(host.locator('.seat-bottom .player-spirit')).toHaveCount(0)
 
     const hostEntry = await battleRecordEntry(host, '使用「飛刃」')
     await expect(hostEntry).toContainText('靈力由 2 變為 0')

@@ -4,6 +4,7 @@
     class="battlefield"
     :class="{
       'four-player': seats.length === 4,
+      'portrait-table': portraitTable,
       'is-finished': isFinished,
       'personal-deck': usesPersonalDeck,
       'detail-open': hasOpenDetail(),
@@ -52,10 +53,12 @@
           :aria-valuemin="0"
           :aria-valuemax="entry.initialHp"
           :aria-valuenow="entry.hp"
+          :aria-description="entry.star ? '星辰・' + starLabel(entry.star) : undefined"
           :style="{ '--team-hp-percent': entry.ratio }"
         >
           <span />
         </div>
+        <BattleStatusText v-if="entry.star" class="team-star" :text="starLabel(entry.star)" />
       </div>
     </div>
 
@@ -73,7 +76,7 @@
       :aria-label="seatAriaLabel(seat.player)"
       :aria-current="isActing(seat.player) ? 'true' : undefined"
     >
-      <div class="player-identity" role="group" :aria-label="`${playerLabel(seat.player)}的玩家資訊`" tabindex="0">
+      <div v-if="!portraitTable" class="player-identity" role="group" :aria-label="`${playerLabel(seat.player)}的玩家資訊`" tabindex="0">
         <div class="player-heading">
           <span
             v-if="mode === 'live'"
@@ -88,6 +91,7 @@
           </span>
         </div>
 
+        <BattleStatusText v-if="seat.spirit" class="player-spirit" :text="seat.spirit.summary" />
         <span
           v-if="professionFor(seat.player)"
           class="profession-badge"
@@ -99,7 +103,7 @@
           @focus="openProfessionSummary(seat.player, $event.currentTarget as HTMLElement)"
           @blur="closeProfessionSummary"
           @keydown.esc.prevent="closeProfessionSummary"
-        >職業・{{ professionFor(seat.player)!.name }}</span>
+        ><span class="profession-prefix">職業・</span>{{ professionFor(seat.player)!.name }}</span>
         <span v-else class="profession-badge profession-unknown">尚未轉職</span>
 
         <div class="player-statuses">
@@ -139,6 +143,7 @@
       <DiscardPileControl
         v-if="usesPersonalDeck"
         class="seat-discard-control"
+        :compact="portraitTable"
         :owner="seat.player"
         :owner-label="playerLabel(seat.player)"
         :count="personalCounts(seat.player).discard"
@@ -160,7 +165,16 @@
         :aria-label="`查看${playerLabel(seat.player)}的公開手牌，手牌 ${handCount(seat.player)} 張，${visibleHandCards(seat.player).length} 張已知`"
         @click.stop="openHandDetail(seat.player, $event.currentTarget as HTMLButtonElement)"
       >
-        <template v-if="isSeatExpanded(seat.player, seat.position)">公開手牌</template>
+        <template v-if="portraitTable">
+          <span v-if="seats.length === 4">手牌 {{ handCount(seat.player) }}</span>
+          <span class="known-count">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" /><circle cx="12" cy="12" r="3" />
+            </svg>
+            {{ visibleHandCards(seat.player).length }}
+          </span>
+        </template>
+        <template v-else-if="isSeatExpanded(seat.player, seat.position)">公開手牌</template>
         <template v-else>手牌 {{ handCount(seat.player) }}・公開 {{ visibleHandCards(seat.player).length }}</template>
       </button>
       <span v-else-if="!isSeatExpanded(seat.player, seat.position)" class="compact-hand-count">手牌 {{ handCount(seat.player) }}</span>
@@ -172,11 +186,40 @@
         :aria-expanded="playerDetailPlayer === seat.player"
         :aria-label="`查看${playerLabel(seat.player)}的詳細資訊`"
         @click.stop="openPlayerDetail(seat.player, $event.currentTarget as HTMLButtonElement)"
-      >詳情</button>
+        :aria-describedby="portraitTable ? `${seatDescriptionId}-${seat.position}-${seat.compactColumn}` : undefined"
+      >
+        <template v-if="portraitTable">
+          <span class="seat-title">
+            <i class="connection-dot" :class="{ connected: playerConnected(seat.player) }" />
+            <strong>{{ seatName(seat.player) }}</strong>
+            <svg v-if="computerPlayers.includes(seat.player)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="2" y="4" width="20" height="13" rx="2" /><path d="M12 17v4m-5 0h10" />
+            </svg>
+            <span v-else class="seat-chevron" aria-hidden="true">›</span>
+          </span>
+          <span class="seat-meta" :id="`${seatDescriptionId}-${seat.position}-${seat.compactColumn}`">
+            <span class="sr-only">{{ playerConnected(seat.player) ? '已連線' : '已斷線' }}</span>
+            <b v-if="seat.player !== anchorPlayer" :class="{ ally: perspectiveTeam === teamForPlayer(seat.player) }">{{ teamLabel(seat.player) }}</b>
+            <span class="seat-facts">
+              <span class="seat-profession">{{ professionFor(seat.player)?.name ?? '尚未轉職' }}</span>
+              <span v-if="seatNotices[seat.player]" class="seat-notice">{{ seatNotices[seat.player] }}</span>
+              <span v-if="seat.position === 'bottom' && pouchFor(seat.player)" class="seat-pouch">
+                錦囊 {{ pouchFor(seat.player)?.card?.label ?? '覆蓋牌' }}
+              </span>
+              <BattleStatusText v-if="seat.spirit" class="player-spirit" :text="seat.spirit.summary">
+                {{ seat.spirit.name }}<span class="spirit-power-label">・靈力</span> {{ seat.spirit.power }}
+              </BattleStatusText>
+            </span>
+          </span>
+        </template>
+        <template v-else>詳情</template>
+      </button>
 
       <div
         v-if="seat.position === 'bottom'"
         class="hand fan seat-hand"
+        :class="{ 'scroll-locked': handScrollLocked }"
+        v-bind="handEvents"
         role="group"
         :aria-label="`${playerLabel(seat.player)}的手牌`"
         :aria-description="`共 ${handCount(seat.player)} 張`"
@@ -185,6 +228,8 @@
           v-for="(card, index) in cardsFor(seat.player)"
           :key="card.id"
           :card="card.card"
+          :hand-layout="portraitTable ? 'portrait' : 'standard'"
+          :hand-preview="preview?.cardId === card.cardId ? preview : null"
           :hidden="card.hidden"
           :selectable="card.selectable"
           :selected="card.selected"
@@ -197,20 +242,20 @@
       </div>
     </div>
 
-    <div v-if="!usesPersonalDeck" class="shared-discard-dock">
-      <DiscardPileControl
-        :owner="null"
-        :count="sharedCounts.discard"
-        :deck-count="sharedCounts.deck"
-        :featured-card="sharedFeaturedDiscard"
-        :unavailable="discardUnavailable(null)"
-        :open="discardDetail?.owner === null"
-        @toggle="openDiscardDetail(null, $event)"
-      />
-    </div>
-
     <div class="center-stack">
       <div class="board-center">
+        <div v-if="!usesPersonalDeck" class="shared-discard-dock">
+          <DiscardPileControl
+            :compact="portraitTable"
+            :owner="null"
+            :count="sharedCounts.discard"
+            :deck-count="sharedCounts.deck"
+            :featured-card="sharedFeaturedDiscard"
+            :unavailable="discardUnavailable(null)"
+            :open="discardDetail?.owner === null"
+            @toggle="openDiscardDetail(null, $event)"
+          />
+        </div>
         <div class="formation-field" :class="{ 'is-terminal': state.status === 'Finished' }">
           <template v-if="state.status === 'Finished'">
             <div class="terminal-resolution">
@@ -223,7 +268,7 @@
             </div>
             <div class="previous-formation" :class="{ 'is-empty': !state.previousTurnFormation }">
               <template v-if="state.previousTurnFormation">
-                <small>上一回合 · {{ playerLabel(state.previousTurnFormation.player) }}</small>
+                <small>上一回合 · {{ seatName(state.previousTurnFormation.player) }}</small>
                 <strong>{{ state.previousTurnFormation.formationName ?? (mode === 'live' ? '蓋牌' : '陣法') }}</strong>
                 <div class="formation-cards">
                   <GameCard
@@ -341,7 +386,7 @@
           <div><dt>職業</dt><dd>{{ professionFor(playerDetailPlayer)?.name ?? '尚未轉職' }}</dd></div>
           <div v-if="teamStar(teamForPlayer(playerDetailPlayer))"><dt>星辰</dt><dd>{{ starLabel(teamStar(teamForPlayer(playerDetailPlayer))!) }}</dd></div>
           <div v-if="starHistoryLabel(playerDetailPlayer)"><dt>召星</dt><dd>{{ starHistoryLabel(playerDetailPlayer) }}</dd></div>
-          <div v-if="spiritFor(playerDetailPlayer)"><dt>精靈</dt><dd>{{ spiritLabel(spiritFor(playerDetailPlayer)!.spirit) }}・靈力 {{ spiritFor(playerDetailPlayer)!.power }} / 6</dd></div>
+          <div v-if="spiritInfo(playerDetailPlayer)"><dt>精靈</dt><dd>{{ spiritInfo(playerDetailPlayer)?.summary }}</dd></div>
           <div v-if="totemFor(playerDetailPlayer)"><dt>圖騰</dt><dd><button class="totem-rules-button" type="button" :aria-label="presentTotem(totemFor(playerDetailPlayer)!.totem)" :title="presentTotem(totemFor(playerDetailPlayer)!.totem)">{{ totemFor(playerDetailPlayer)!.name }}・查看規則</button></dd></div>
           <div><dt>錦囊</dt><dd>{{ pouchFor(playerDetailPlayer)?.card?.label ?? (pouchFor(playerDetailPlayer) ? '覆蓋牌' : '無') }}</dd></div>
           <div><dt>手牌</dt><dd>{{ handCount(playerDetailPlayer) }} 張</dd></div>
@@ -373,8 +418,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, watch, nextTick, onMounted, onBeforeUnmount, ref, useId } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
+import { useHandPreview } from '~/composables/useHandPreview'
 import AnchoredSurface from './AnchoredSurface.vue'
+import BattleStatusText from './BattleStatusText.vue'
 import BattlefieldDetailLayer from './BattlefieldDetailLayer.vue'
 import CardChoiceMatrix from './CardChoiceMatrix.vue'
 import DiscardPileControl from './DiscardPileControl.vue'
@@ -385,6 +433,7 @@ import type { BattleRecordEntry, CardInstanceId, Element, PlayerId, PublicCard, 
 import { CARD_BACK_IMAGE_PATH, cardElementGlyph } from '~/lib/card-face-presentation'
 import { battleAnnouncement, type BattleStatus } from '~/lib/room-accessibility'
 import {
+  battleHpLabel,
   gameResultText,
   lastCompletedTurnDiscardForPlayer,
   latestSharedTurnDiscard,
@@ -409,6 +458,8 @@ const props = withDefaults(defineProps<{
   selectablePlayer?: PlayerId | null
   cardsDisabled?: boolean
   connectedPlayers?: readonly PlayerId[]
+  computerPlayers?: readonly PlayerId[]
+  computerPlayerNames?: Partial<Record<PlayerId, string>>
   reconnectingPlayer?: PlayerId | null
   showTurnControls?: boolean
 }>(), {
@@ -416,6 +467,7 @@ const props = withDefaults(defineProps<{
   selectablePlayer: null,
   cardsDisabled: false,
   connectedPlayers: () => [],
+  computerPlayers: () => [],
   reconnectingPlayer: null,
   showTurnControls: false,
 })
@@ -426,6 +478,7 @@ const emit = defineEmits<{
   'detail-state-change': [open: boolean]
 }>()
 const root = ref<HTMLElement | null>(null)
+const { preview, handEvents, handScrollLocked } = useHandPreview()
 const activeCardFlightCount = ref(0)
 let cardFlightAnimations: Array<{ element: HTMLImageElement, animation: Animation }> = []
 let cardFlightCleanupTimer: ReturnType<typeof setTimeout> | undefined
@@ -461,17 +514,20 @@ const seats = computed(() => {
   return relative.map((player, position) => {
     const seatPosition = positions[position] ?? 'top'
     if (seatPosition !== 'bottom') compactColumn += 1
-    return { player, position: seatPosition, compactColumn: seatPosition === 'bottom' ? 1 : compactColumn }
+    return { player, position: seatPosition, compactColumn: seatPosition === 'bottom' ? 1 : compactColumn, spirit: spiritInfo(player) }
   })
 })
 const isFinished = computed(() => props.state.status === 'Finished')
+const portraitPhone = useMediaQuery('(max-width: 600px) and (orientation: portrait)')
+const portraitTable = computed(() => portraitPhone.value && props.mode === 'live' && !isFinished.value)
+const seatDescriptionId = useId()
 const decisionPlayer = computed(() => isFinished.value ? null : props.state.pendingChoice?.player ?? null)
 function isSeatExpanded(player: PlayerId, position: SeatPosition) {
-  return position === 'bottom' || seats.value.length === 2 || player === props.state.currentPlayer
+  return position === 'bottom' || seats.value.length === 2 || (!portraitTable.value && player === props.state.currentPlayer)
 }
 const expandedSeatColumns = computed(() => {
   const topSeats = seats.value.filter(seat => seat.position === 'top')
-  if (topSeats.length !== 3) return ''
+  if (topSeats.length !== 3 || portraitTable.value) return ''
   return topSeats.map(seat => seat.player === props.state.currentPlayer ? '1.65fr' : '1fr').join(' ')
 })
 const perspectiveTeam = computed(() => props.anchorPlayer ? teamForPlayer(props.anchorPlayer) : '')
@@ -481,7 +537,8 @@ const teamHpEntries = computed(() => {
     const initialHp = props.state.initialHp.find(candidate => candidate.team === entry.team)?.hp ?? 0
     return {
       team: entry.team,
-      label: ownTeam ? entry.team === ownTeam ? '我方' : '對方' : `第 ${index + 1} 隊`,
+      star: teamStar(entry.team),
+      label: battleHpLabel(entry.team, index, ownTeam),
       hp: entry.hp,
       initialHp,
       ratio: initialHp > 0 ? Math.max(0, Math.min(100, (entry.hp / initialHp) * 100)) : 0,
@@ -512,7 +569,7 @@ const turnHeadline = computed(() => {
   if (decisionPlayer.value) {
     return props.anchorPlayer === decisionPlayer.value
       ? '需要你選擇'
-      : `等待 ${playerLabel(decisionPlayer.value)} 選擇`
+      : `等待 ${seatName(decisionPlayer.value)} 選擇`
   }
   if (props.state.status === 'Preparing' && props.state.initialPouchSelection?.remainingPlayers.includes(props.anchorPlayer ?? '')) {
     return '選擇初始錦囊'
@@ -520,7 +577,7 @@ const turnHeadline = computed(() => {
   if (!props.state.currentPlayer) return '等待對局開始'
   return props.anchorPlayer === props.state.currentPlayer
     ? '你的回合'
-    : `${playerLabel(props.state.currentPlayer)}的回合`
+    : `${seatName(props.state.currentPlayer)}的回合`
 })
 const phaseHeadline = computed(() => {
   if (props.state.pendingChoice) return pendingChoiceHeadline.value
@@ -892,17 +949,19 @@ function handCount(player: PlayerId) { const cards = props.state.hands.find(entr
 function teamStar(team: TeamId) { return props.state.teamStars.find(entry => entry.team === team)?.star }
 function starHistoryLabel(player: PlayerId) { return (props.state.starHistories.find(entry => entry.player === player)?.stars ?? []).map(cardElementGlyph).join('、') }
 function totemFor(player: PlayerId) { return props.state.totems?.find(entry => entry.player === player) }
-function spiritFor(player: PlayerId) { return props.state.spirits.find(entry => entry.player === player) }
+function spiritInfo(player: PlayerId) {
+  const spirit = props.state.spirits.find(entry => entry.player === player)
+  if (!spirit) return
+  const name = spiritLabel(spirit.spirit)
+  const power = `${spirit.power} / 6`
+  return { name, power, summary: `${name}・靈力 ${power}` }
+}
 function spiritLabel(spirit: SpiritKind) { return { Metal: '金精靈', Wood: '木精靈', Water: '水精靈', Fire: '火精靈', Earth: '土精靈', Evil: '惡精靈', Death: '死精靈' }[spirit] }
 function pouchFor(player: PlayerId) { return props.state.pouches.find(pouch => pouch.owner === player) }
 function playerSummary(player: PlayerId) {
-  const star = teamStar(teamForPlayer(player))
-  const spirit = spiritFor(player)
   const history = starHistoryLabel(player)
   const pouch = pouchFor(player)
   return [
-    star ? `星辰・${starLabel(star)}` : null,
-    spirit ? `${spiritLabel(spirit.spirit)}・靈力 ${spirit.power} / 6` : null,
     history ? `召星・${history}` : null,
     `錦囊・${pouch?.card?.label ?? (pouch ? '覆蓋牌' : '無')}`,
   ].filter((fact): fact is string => Boolean(fact))
@@ -928,6 +987,20 @@ function shortcutLabel(index: number) { return HAND_SHORTCUT_KEYS[index]?.toUppe
 function starLabel(star: NonNullable<ReturnType<typeof teamStar>>) { return { Metal: '金星‧太白', Wood: '木星‧歲星', Water: '水星‧辰星', Fire: '火星‧熒惑', Earth: '土星‧鎮星' }[star] }
 function environmentLabel(value: Element | null) { return value ? { Metal: '金行', Wood: '木行', Water: '水行', Fire: '火行', Earth: '土行' }[value] : '無環境' }
 function isActing(player: PlayerId) { return props.state.status !== 'Finished' && props.state.currentPlayer === player }
+function seatName(player: PlayerId) {
+  return portraitTable.value && props.computerPlayers.includes(player)
+    ? props.computerPlayerNames?.[player] ?? playerLabel(player)
+    : playerLabel(player)
+}
+const seatNotices = computed(() => Object.fromEntries(seats.value.map(({ player }) => [player, seatNotice(player)])))
+function seatNotice(player: PlayerId) {
+  if (props.reconnectingPlayer === player) return '重連中'
+  if (decisionPlayer.value === player) return '待回應'
+  const shield = shieldFor(player)
+  if (shield > 0) return `盾 ${shield}`
+  const count = persistentEffectsFor(player).length + counterEffectsFor(player).length
+  return count ? `效果 ${count}` : ''
+}
 function seatAriaLabel(player: PlayerId) {
   const current = isActing(player) ? '，回合玩家' : ''
   const decision = decisionPlayer.value === player ? '，目前決策者' : ''
@@ -980,6 +1053,9 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .environment-chip i { @apply grid size-5 place-items-center rounded-full not-italic; background: color-mix(in srgb, var(--battle-accent) 22%, transparent); color: var(--battle-accent); }
 .team-hp-strip { @apply relative z-1 col-span-3 flex min-w-0 items-center justify-center gap-3; grid-row: 2; }
 .team-hp-card { @apply grid min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5; grid-template-columns: auto auto minmax(0, 1fr); max-width: 420px; }
+.team-hp-card:has(.team-star) { grid-template-columns: auto auto minmax(0, 1fr) minmax(0, max-content); }
+.team-star, .player-spirit { font-size: 12px; font-weight: 600; line-height: 14px; color: var(--app-accent-strong); }
+.player-identity .player-spirit { flex-basis: 100%; }
 .team-hp-label { @apply whitespace-nowrap font-bold; color: var(--app-text); font-size: 12px; }
 .team-hp-value { @apply whitespace-nowrap; color: var(--app-text); font-size: 15px; font-variant-numeric: tabular-nums; }
 .team-hp-value small { color: var(--stage-text-soft); font-size: 12px; }
@@ -1059,18 +1135,15 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .personal-deck .seat-top.is-expanded .seat-discard-control { grid-column: 3; }
 .personal-deck .seat-top.is-expanded :is(.player-detail-toggle, .compact-hand-button) { grid-column: 4; }
 .seat-top .seat-discard-control { grid-column: 3; grid-row: 1 / 3; }
-.seat-top .seat-discard-control :deep(.discard-pile-trigger) { width: 32px; }
 .personal-deck .seat-bottom { grid-template-columns: var(--player-identity-width) minmax(0, 1fr) auto auto; }
 .personal-deck .seat-bottom .player-detail-toggle { grid-column: 4; }
 .seat-bottom .seat-discard-control { grid-column: 3; grid-row: 1; }
 .hand { @apply flex min-w-0 items-center; justify-content: flex-start; }
 .seat-hand { @apply relative z-2 min-h-0; grid-column: 2; grid-row: 1; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 22px 6px 12px; scrollbar-width: thin; scrollbar-color: var(--glass-stroke) transparent; }
+.seat-hand.scroll-locked { overflow-x: hidden; }
 /* 手牌靠左並依可用寬度縮小，保留選牌上浮與外框所需的內距。 */
 .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(80px, min(8vw, 16dvh), 124px); min-width: 0; flex-shrink: 1; }
 .seat-top .seat-hand { @apply hidden; }
-.seat-hand :deep(.playing-card:hover) { transform: translateY(-8px); }
-.seat-hand :deep(.playing-card.selected) { transform: translateY(-14px) scale(1.04); border-color: var(--battle-accent); box-shadow: 0 0 0 2px #f0d894, 0 0 18px rgba(255, 219, 133, .5), 0 15px 26px rgba(0,0,0,.32); }
-.seat-hand :deep(.game-card-selected) { display: none; }
 :global(.anchored-surface.profession-summary) {
   @apply grid w-64 gap-1 p-2.5 text-left;
   border: 1px solid var(--glass-stroke);
@@ -1082,7 +1155,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 }
 :global(.anchored-surface.profession-summary b) { @apply font-serif text-xs text-gold-light; }
 :global(.anchored-surface.profession-summary small) { @apply whitespace-normal text-[10px] leading-4 text-muted; }
-.shared-discard-dock { @apply relative z-8 m-2; grid-row: 4; grid-column: 1; align-self: start; justify-self: start; }
+.shared-discard-dock { @apply absolute top-0 left-0 z-8 m-2; }
 .center-stack { @apply relative z-2 grid min-h-0 min-w-0 gap-2; grid-row: 4; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(300px, .96fr); grid-template-rows: minmax(0, 1fr); }
 .board-center { @apply relative grid size-full min-h-0 min-w-0 place-items-center; }
 .action-dock-slot { @apply relative min-h-0 min-w-0 overflow-hidden; }
@@ -1132,7 +1205,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 
 @media (prefers-reduced-motion: reduce) {
   .battlefield, .player-seat, .team-hp-meter span { transition: none; }
-  .seat-hand :deep(.playing-card:hover), .seat-hand :deep(.playing-card.selected) { transform: none; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1194,6 +1266,34 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-top.is-expanded .player-name-block strong { font-size: 14px; }
   .seat-top.is-expanded :is(.profession-badge, .turn-status, .response-status) { padding: 2px 6px; font-size: 10px; }
   .seat-top.is-expanded .player-expanded-summary { font-size: 10px; line-height: 12px; }
+  /* 上排座位的姓名與隊伍並列，讓精靈在捲動玩家資訊前就能看到。 */
+  .seat-top .player-identity:has(.player-spirit) {
+    align-content: start;
+    row-gap: 2px;
+    .player-heading { width: 100%; gap: 5px; }
+    .avatar { width: 18px; height: 18px; font-size: 11px; }
+    .player-name-block { display: flex; align-items: center; gap: 5px; }
+    .player-name-block strong { font-size: 14px; line-height: 18px; }
+    .team-label { flex: none; }
+  }
+  .seat-top:not(.is-expanded):has(.player-spirit) {
+    padding-block: 8px;
+    .player-identity { column-gap: 4px; }
+    .player-spirit { flex: 1 1 45%; }
+    .profession-prefix { display: none; }
+    .profession-badge { max-width: 48%; padding: 2px 4px; font-size: 10px; line-height: 14px; }
+  }
+}
+
+@media (min-width: 601px) and (max-width: 1199px) {
+  .four-player:has(.seat-top .player-spirit) .seat-top:not(.is-expanded) {
+    padding-inline: 6px;
+    column-gap: 3px;
+    .avatar { display: none; }
+    .seat-discard-control :deep(.discard-pile-label) { max-width: 52px; font-size: 9px; line-height: 11px; }
+    .player-detail-toggle, .compact-hand-button { padding-inline: 4px; }
+    .compact-hand-count { white-space: nowrap; font-size: 10px; }
+  }
 }
 
 @media (max-width: 600px) {
@@ -1229,7 +1329,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .player-expanded-summary { gap: 0 5px; font-size: 8px; line-height: 12px; }
   .player-detail-toggle, .compact-hand-button { min-height: 22px; padding: 0 6px; font-size: 8px; }
   .seat-bottom { gap: 5px; }
-  .seat-top .seat-discard-control :deep(.discard-pile-trigger) { width: 20px; }
   .seat-discard-control :deep(.discard-pile-label) { max-width: 38px; font-size: 7px; }
   .seat-bottom .player-heading { align-items: flex-start; gap: 4px; }
   .seat-bottom .player-heading .avatar { width: 24px; height: 24px; font-size: 10px; }
@@ -1239,9 +1338,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-bottom .profession-badge, .seat-bottom .effect-summary, .seat-bottom .counter-badge, .seat-bottom .shield-badge, .seat-bottom .turn-status, .seat-bottom .response-status { padding: 2px 4px; font-size: 7px; }
   .seat-bottom .seat-hand { gap: 3px; padding: 16px 5px 8px; }
   .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(36px, 12vw, 52px); min-width: 32px; }
-  .shared-discard-dock { top: 4px; right: 4px; }
+  .shared-discard-dock { top: 4px; left: -4px; }
   .shared-discard-dock :deep(.discard-pile-label) { display: none; }
-  .shared-discard-dock :deep(.discard-pile-trigger) { width: 30px; }
   .formation-field { border-radius: 16px; min-height: 0; padding: 4px 6px; }
   .formation-field.is-terminal { padding-block: 0; }
   .previous-formation { min-height: 46px; }
@@ -1277,10 +1375,12 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .battlefield.is-finished .battle-stage-strip { height: 40px; min-height: 40px; }
   .battlefield.is-finished .formation-field { padding: 8px 0; }
   .battlefield.is-finished:not(.personal-deck) .formation-field { padding-top: 48px; }
-  .battlefield.is-finished .shared-discard-dock { margin: 0; top: 4px; right: auto; }
+  .battlefield.is-finished .shared-discard-dock { margin: 0; top: 4px; left: 0; }
   .battlefield.is-finished .shared-discard-dock :deep(.discard-pile-trigger) { width: 30px; }
 }
 @media (max-width: 600px) and (max-height: 700px) {
   .battlefield.is-finished { grid-template-rows: 40px 28px 56px minmax(0, 1fr) 104px; gap: 4px; }
 }
 </style>
+
+<style scoped src="./battlefield-portrait.css"></style>

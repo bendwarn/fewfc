@@ -143,6 +143,44 @@ test('房主可以用三個電腦單人開 2v2', async ({ browser }) => {
   }
 })
 
+test('手機進入四人房後可查看電腦席、查詢手牌行動並重載同一局', async ({ browser }) => {
+  const { context, page, gameId, close } = await setupFastWaitingRoom(browser, {
+    capacity: 4, enabledRuleModules: ['personal-deck'],
+  })
+  try {
+    await page.setViewportSize({ width: 393, height: 694 })
+    const more = page.getByRole('button', { name: '更多功能' })
+    await expect(more).toBeHidden()
+    await page.getByRole('checkbox', { name: /由電腦補位/ }).check()
+    await page.getByRole('button', { name: '開始遊戲 →' }).click()
+    await expect(more).toBeVisible()
+    await more.click()
+    await expect(page.getByRole('button', { name: /檢視通知/ })).toBeVisible()
+    await more.click()
+
+    const room = await state(context, gameId)
+    const [label] = computerSeatLabels(room.metadata)
+    await page.getByRole('button', { name: `查看${label}的詳細資訊` }).click()
+    const detail = page.getByRole('dialog', { name: `${label}的對局資訊` })
+    await detail.getByRole('button', { name: '關閉詳情' }).click()
+
+    const hand = page.getByRole('group', { name: `${room.metadata.members[0]!.displayName}的手牌` })
+    const card = hand.getByRole('button').first()
+    await expect(card).toBeEnabled({ timeout: 15_000 })
+    const query = waitForGameCommand(page, action => action.type === 'playableActions' && action.cards.length === 1)
+    await card.click()
+    expect((await query).ok).toBe(true)
+    await expect(card).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('region', { name: '行動' })).toContainText('已選 1 張')
+    await reloadAppRoute(page)
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(card).toHaveAttribute('aria-pressed', 'false')
+    expect((await state(context, gameId)).metadata.gameInstanceId).toBe(room.metadata.gameInstanceId)
+  } finally {
+    await close()
+  }
+})
+
 test('2v2 以兩個電腦補實際缺額，真人準備與隊伍仍依房間流程', async ({ browser }) => {
   const { context, page, gameId, close } = await setupFastWaitingRoom(browser, { capacity: 4, enabledRuleModules: pouchRules })
   const guest = await browser.newContext()

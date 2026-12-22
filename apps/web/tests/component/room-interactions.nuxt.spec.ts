@@ -1,7 +1,10 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { useBattleActionHint } from '~/composables/useBattleActionHint'
 import CardChoiceMatrix from '~/components/CardChoiceMatrix.vue'
 import ChainChoice from '~/components/ChainChoice.vue'
+import DiscardPileControl from '~/components/DiscardPileControl.vue'
 import GameCard from '~/components/GameCard.vue'
 import SplitEarthFormationChoice from '~/components/SplitEarthFormationChoice.vue'
 import ThemeSelector from '~/components/ThemeSelector.vue'
@@ -48,7 +51,73 @@ describe('ThemeSelector', () => {
   })
 })
 
+describe('useBattleActionHint', () => {
+  it('長按看說明後放開不送出行動，下一次輕點正常發動', async () => {
+    vi.useFakeTimers()
+    const execute = vi.fn()
+    const wrapper = await mountSuspended(defineComponent({
+      setup() {
+        const { actionDetail, actionHint } = useBattleActionHint()
+        return () => h('button', { ...actionHint('進行五行攻擊'), onClick: execute }, actionDetail.value?.text ?? '攻擊')
+      },
+    }), { attachTo: document.body })
+    const button = wrapper.get('button')
+    await button.trigger('pointerdown', { pointerType: 'touch' })
+    await vi.advanceTimersByTimeAsync(450)
+    expect(button.text()).toBe('進行五行攻擊')
+    await button.trigger('pointerup')
+    await button.trigger('pointerleave')
+    await button.trigger('click', { detail: 1 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(button.text()).toBe('攻擊')
+    await button.trigger('pointerdown', { pointerType: 'touch' })
+    await button.trigger('pointerup')
+    await button.trigger('click', { detail: 1 })
+    expect(execute).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+})
+
+describe('DiscardPileControl', () => {
+  it('手機疊牌分開呈現上回合牌面與目前棄牌張數，空牌堆仍可讀取牌庫數量', async () => {
+    const wrapper = await mountSuspended(DiscardPileControl, {
+      props: { compact: true, owner: null, count: 12, deckCount: 24, featuredCard: cards[0], open: false, unavailable: false },
+    })
+    const trigger = wrapper.get('button')
+    expect(wrapper.get('.discard-ribbon').text()).toBe('棄牌 12')
+    expect(trigger.attributes('aria-label')).toBe('查看共用棄牌詳情。目前棄牌 12 張，牌庫 24 張。上回合棄牌：金 2 級')
+    await trigger.trigger('click')
+    expect(wrapper.emitted('toggle')).toHaveLength(1)
+
+    await wrapper.setProps({ count: 0, featuredCard: null, unavailable: true })
+    expect(wrapper.find('.featured-discard-card').exists()).toBe(false)
+    expect(wrapper.get('.discard-ribbon').text()).toBe('棄牌 0')
+    expect(wrapper.get('.discard-deck-count').text()).toContain('24')
+    expect(trigger.attributes('aria-label')).toBe('查看共用棄牌詳情。目前棄牌 0 張，牌庫 24 張')
+    expect(trigger.attributes('disabled')).toBeDefined()
+  })
+})
+
 describe('GameCard', () => {
+  it('只在直向手牌顯示五行角標，切換版面保留選取且不揭露暗牌', async () => {
+    const wrapper = await mountSuspended(GameCard, {
+      props: { card: cards[0], selectable: true, selected: true, handLayout: 'portrait' },
+    })
+    expect(wrapper.get('.card-index').text()).toBe('金 2')
+    expect(wrapper.get('.game-card-selected').text()).toBe('✓')
+    await wrapper.setProps({ handLayout: 'standard' })
+    expect(wrapper.find('.card-index').exists()).toBe(false)
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    await wrapper.setProps({ handLayout: 'portrait', hidden: true, selected: false, handPreview: { handTop: 440 } })
+    expect(wrapper.find('.card-index').exists()).toBe(false)
+    expect(wrapper.get('button').attributes('aria-label')).toBe('牌背')
+    expect(wrapper.text()).not.toContain('金')
+    const preview = document.querySelector('.game-card-preview')!
+    expect(preview.querySelector('img')?.getAttribute('src')).toBe('/cards/back.webp')
+    expect(preview.textContent).not.toContain('金')
+    wrapper.unmount()
+  })
+
   it('previews after a long press without selecting, then still selects on a later click', async () => {
     vi.useFakeTimers()
     const wrapper = await mountSuspended(GameCard, {

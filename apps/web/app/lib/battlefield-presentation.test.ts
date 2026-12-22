@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { PublicGameState } from '../types/fewfc'
 import {
+  battleHpChanges,
   lastCompletedTurnDiscardForPlayer,
   latestSharedTurnDiscard,
   personalPileCounts,
@@ -57,4 +58,20 @@ describe('battlefield pile presentation', () => {
     })
     expect(latestSharedTurnDiscard(skippedLatestTurn)).toBeNull()
   })
+})
+
+test('戰局摘要依隊伍比較公開生命值，保留觀戰視角且略過沒有基準的隊伍', () => {
+  const previous = [{ team: 'moon', hp: 230 }, { team: 'sun', hp: 200 }]
+  const current = {
+    players: [{ id: 'alice', team: 'sun' }],
+    hp: [{ team: 'sun', hp: 204 }, { team: 'moon', hp: 218 }],
+  }
+  expect(battleHpChanges(previous, current, 'alice')).toEqual([
+    { team: 'sun', label: '我方', delta: 4 },
+    { team: 'moon', label: '對方', delta: -12 },
+  ])
+  expect(battleHpChanges(previous.slice(0, 1), current, '')).toEqual([
+    { team: 'moon', label: '第 2 隊', delta: -12 },
+  ])
+  expect(battleHpChanges(current.hp, current, 'alice')).toEqual([])
 })

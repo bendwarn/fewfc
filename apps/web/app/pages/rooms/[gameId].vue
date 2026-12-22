@@ -95,6 +95,8 @@
           :selectable-player="game.canSelectCard(ownPlayer) ? ownPlayer : null"
           :cards-disabled="!roomConnected"
           :connected-players="connectedPlayers"
+          :computer-players="onlineMetadata?.computerPlayers"
+          :computer-player-names="onlineMetadata?.computerPlayerNames"
           :reconnecting-player="game.connectionState.value === 'reconnecting' ? ownPlayer : null"
           :show-turn-controls="!gameFinished && viewer === state.currentPlayer"
           @select-card="game.toggleCardSelection"
@@ -142,14 +144,10 @@
                       v-for="(pouchAction, abilityIndex) in pouchStrategyActions"
                       :key="`pouch-${pouchAction.label}`"
                       type="button"
-                      :title="pouchAction.detail || undefined"
+                      v-bind="actionHint(pouchAction.detail)"
                       :aria-keyshortcuts="shortcutLabel(ABILITY_SHORTCUT_KEYS, abilityIndex)"
                       data-keyboard-shortcut="ability"
                       :disabled="!roomConnected || game.isLoading.value"
-                      @mouseenter="showTextActionDetail(pouchAction.detail)"
-                      @mouseleave="hideActionDetail"
-                      @focus="showTextActionDetail(pouchAction.detail)"
-                      @blur="hideActionDetail"
                       @click="startPouchAction(pouchAction)"
                     >
                       {{ pouchAction.label }}
@@ -158,17 +156,13 @@
                       v-for="(ability, abilityIndex) in directPlayableAbilities"
                       :key="playableAbilityKey(ability)"
                       type="button"
-                      :title="playableActionDetail(ability) || undefined"
+                      v-bind="actionHint(playableActionDetail(ability))"
                       :aria-label="playableActionIdentity(ability)"
                       :aria-keyshortcuts="shortcutLabel(
                         ABILITY_SHORTCUT_KEYS,
                         directAbilityShortcutOffset + abilityIndex,
                       )"
                       data-keyboard-shortcut="ability"
-                      @mouseenter="showActionDetail(ability)"
-                      @mouseleave="hideActionDetail"
-                      @focus="showActionDetail(ability)"
-                      @blur="hideActionDetail"
                       @click="startDirectAbility(ability)"
                     >
                       {{ ability.name }}
@@ -184,7 +178,7 @@
                         ref="darkSpiritMenuTrigger"
                         class="spirit-level-trigger"
                         type="button"
-                        :title="playableActionDetail(darkSpiritPicker.representative) || undefined"
+                        v-bind="actionHint(playableActionDetail(darkSpiritPicker.representative))"
                         :aria-keyshortcuts="shortcutLabel(
                           ABILITY_SHORTCUT_KEYS,
                           darkSpiritShortcutIndex,
@@ -193,10 +187,6 @@
                         aria-haspopup="menu"
                         :aria-expanded="darkSpiritMenuOpen"
                         aria-controls="dark-spirit-level-menu"
-                        @mouseenter="showActionDetail(darkSpiritPicker.representative)"
-                        @mouseleave="hideActionDetail"
-                        @focus="showActionDetail(darkSpiritPicker.representative)"
-                        @blur="hideActionDetail"
                         @click="toggleDarkSpiritMenu"
                       >
                         暗靈
@@ -217,12 +207,8 @@
                           :key="playableAbilityKey(ability)"
                           type="button"
                           role="menuitem"
-                          :title="playableActionDetail(ability) || undefined"
+                          v-bind="actionHint(playableActionDetail(ability))"
                           :aria-label="`暗靈：指定為 ${ability.declaredLevel} 級`"
-                          @mouseenter="showActionDetail(ability)"
-                          @mouseleave="hideActionDetail"
-                          @focus="showActionDetail(ability)"
-                          @blur="hideActionDetail"
                           @click="startDarkSpiritAction(ability)"
                         >
                           {{ ability.declaredLevel }} 級
@@ -240,7 +226,7 @@
                         ref="splendorMenuTrigger"
                         class="spirit-level-trigger splendor-level-trigger"
                         type="button"
-                        :title="playableActionDetail(splendorPicker.representative) || undefined"
+                        v-bind="actionHint(playableActionDetail(splendorPicker.representative))"
                         :aria-keyshortcuts="shortcutLabel(
                           ABILITY_SHORTCUT_KEYS,
                           splendorShortcutIndex,
@@ -249,10 +235,6 @@
                         aria-haspopup="menu"
                         :aria-expanded="splendorMenuOpen"
                         aria-controls="splendor-level-menu"
-                        @mouseenter="showActionDetail(splendorPicker.representative)"
-                        @mouseleave="hideActionDetail"
-                        @focus="showActionDetail(splendorPicker.representative)"
-                        @blur="hideActionDetail"
                         @click="toggleSplendorMenu"
                       >
                         絢爛
@@ -273,12 +255,8 @@
                           :key="playableAbilityKey(ability)"
                           type="button"
                           role="menuitem"
-                          :title="playableActionDetail(ability) || undefined"
+                          v-bind="actionHint(playableActionDetail(ability))"
                           :aria-label="`絢爛：指定為 ${ability.declaredLevel} 級`"
-                          @mouseenter="showActionDetail(ability)"
-                          @mouseleave="hideActionDetail"
-                          @focus="showActionDetail(ability)"
-                          @blur="hideActionDetail"
                           @click="startSplendorAction(ability)"
                         >
                           {{ ability.declaredLevel }} 級
@@ -289,22 +267,18 @@
                       v-if="game.playableDiscardRetrieval.value"
                       class="retrieve-action"
                       type="button"
-                      :title="discardRetrievalDetail || undefined"
+                      v-bind="actionHint(discardRetrievalDetail)"
                       :aria-keyshortcuts="shortcutLabel(
                         ABILITY_SHORTCUT_KEYS,
                         discardRetrievalShortcutIndex,
                       )"
                       data-keyboard-shortcut="ability"
                       :disabled="!roomConnected"
-                      @mouseenter="showTextActionDetail(discardRetrievalDetail)"
-                      @mouseleave="hideActionDetail"
-                      @focus="showTextActionDetail(discardRetrievalDetail)"
-                      @blur="hideActionDetail"
                       @click="submitPlayableAction(game.playableDiscardRetrieval.value)"
                     >
                       棄牌回收
                     </button>
-                    <p v-if="!game.playableAbilities.value.length && !game.playableDiscardRetrieval.value">
+                    <p v-if="!pouchStrategyActions.length && !game.playableAbilities.value.length && !game.playableDiscardRetrieval.value">
                       目前沒有可用能力
                     </p>
                   </div>
@@ -313,6 +287,7 @@
                 <section class="action-panel battle-action-group battle-action-group--primary battle-glass" aria-labelledby="action-panel-title">
                   <div class="battle-action-label">
                     <h3 id="action-panel-title">行動</h3>
+                    <span v-if="game.selectedCards.value.length" class="selection-count">已選 {{ game.selectedCards.value.length }} 張</span>
                     <small>本回合擇一</small>
                   </div>
                   <div v-if="!game.isLoading.value" class="action-candidates battle-action-options">
@@ -320,17 +295,10 @@
                       v-for="(action, actionIndex) in game.playableMainActions.value"
                       :key="`${action.type}:${action.id}:${action.cards.join('-')}:${action.type === 'performFormation' ? `${action.starSubstitution?.card ?? 'printed'}:${action.matchOption?.role ?? 'default'}:${action.matchOption?.card ?? ''}` : 'profession'}`"
                       type="button"
-                      :title="playableActionDetail(action) || undefined"
+                      v-bind="actionHint(playableActionDetail(action))"
                       :aria-label="playableActionIdentity(action)"
                       :aria-keyshortcuts="shortcutLabel(ACTION_SHORTCUT_KEYS, actionIndex)"
                       data-keyboard-shortcut="action"
-                      @mouseenter="showActionDetail(action)"
-                      @mouseleave="hideActionDetail"
-                      @focus="showActionDetail(action)"
-                      @blur="hideActionDetail"
-                      @pointerdown="startActionDetail(action)"
-                      @pointerup="cancelActionDetail"
-                      @pointercancel="cancelActionDetail"
                       @click="startPlayableAction(action)"
                     >
                       {{ playableActionName(action) }}
@@ -354,11 +322,22 @@
                     v-if="!game.isLoading.value && !game.playableMainActions.value.length && !game.errorMessage.value"
                     class="action-prompt"
                   >
-                    選擇手牌以尋找可用行動
+                    {{ game.selectedCards.value.length ? '所選手牌沒有可用行動，請調整選牌' : '選擇手牌以尋找可用行動' }}
                   </p>
                 </section>
 
-                <p v-if="actionDetail" class="action-detail battle-action-note">{{ actionDetail }}</p>
+                <AnchoredSurface
+                  v-if="actionDetail"
+                  open
+                  :anchor="actionDetail.anchor"
+                  role="tooltip"
+                  placement="top-start"
+                  :return-focus="false"
+                  surface-class="action-detail battle-action-note"
+                  @close="hideActionDetail"
+                >
+                  {{ actionDetail.text }}
+                </AnchoredSurface>
               </div>
           </template>
           <template #overlay="{ battleContext }">
@@ -802,7 +781,16 @@
           @click="openEventSheet"
         >
           <strong>戰局紀錄</strong>
-          <span>{{ latestVisibleEvent.title }} · {{ latestVisibleEvent.summary }}</span>
+          <span class="record-preview">
+            <b>{{ latestVisibleEvent.title }}</b>
+            <span v-if="latestVisibleEvent.summary">{{ latestVisibleEvent.summary }}</span>
+          </span>
+          <span v-if="recordHpChanges.length" class="record-hp-changes">
+            <b v-for="change in recordHpChanges" :key="change.team" :class="{ healed: change.delta > 0 }">
+              {{ change.label }} {{ change.delta > 0 ? '+' : '−' }}{{ Math.abs(change.delta) }} HP
+            </b>
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 15 7-7 7 7" /></svg>
         </button>
 
         <aside class="game-sidebar">
@@ -1021,6 +1009,7 @@ import type {
   ViewerId,
 } from '~/types/fewfc'
 import { gameRoomPlayerLabels, type GameRoomMember, type GameRoomResponse } from '#shared/game-room'
+import { useBattleActionHint } from '~/composables/useBattleActionHint'
 import ComputerSeatFill from '~/components/ComputerSeatFill.vue'
 import RoomPages from '~/components/RoomPages.vue'
 import WaitingRoomSection from '~/components/WaitingRoomSection.vue'
@@ -1041,6 +1030,7 @@ import { waitingRoomAnnouncement } from '~/lib/room-accessibility'
 import { competitionWaitingMemberStatus } from '~/lib/competition-ready'
 import { abilityLevelPicker } from '~/lib/ability-level-picker'
 import { battleRecordContentRevision, scrollBattleRecordToLatest } from '~/lib/battle-record-scroll'
+import { battleHpChanges } from '~/lib/battlefield-presentation'
 import { battleRecordCurrentTurnNumber } from '~/lib/battle-record-timeline'
 import {
   completeVirtualFormationCardOffer,
@@ -1473,7 +1463,7 @@ watch(
   },
 )
 
-const actionDetail = ref<string | null>(null)
+const { actionDetail, actionHint, hideActionDetail } = useBattleActionHint()
 const discardRetrievalDetail = computed(() => {
   const action = game.playableDiscardRetrieval.value
   return action?.detail ? presentDiscardRetrievalAction(action) : ''
@@ -1622,6 +1612,15 @@ const battleRecordGroups = computed(() => {
 })
 const currentBattleTurnNumber = computed(() => battleRecordCurrentTurnNumber(state.value.status, state.value.turnNumber))
 const latestVisibleEvent = computed(() => battleRecordGroups.value.flatMap(group => group.entries).at(-1) ?? null)
+// 同一局公開狀態的淨變化只跟隨本次可見紀錄，不由事件順序推算個別傷害。
+const recordHpChanges = ref<ReturnType<typeof battleHpChanges>>([])
+watch([() => onlineMetadata.value?.gameInstanceId, state, latestVisibleEvent], ([id, current, event], [previousId, previous, last]) => {
+  if (!id || id !== previousId || !event || !last) {
+    recordHpChanges.value = []
+  } else if (event.id !== last.id || event.title !== last.title || event.summary !== last.summary) {
+    recordHpChanges.value = battleHpChanges(previous.hp, current, ownPlayer.value)
+  }
+})
 const canStartOnlineRoom = computed(() => {
   const metadata = onlineMetadata.value
 
@@ -1638,7 +1637,6 @@ const showSkip = computed(() => (
   roomConnected.value
   && game.playablePass.value !== null
 ))
-let actionDetailTimer: ReturnType<typeof setTimeout> | undefined
 let setupRevealTimer: ReturnType<typeof setTimeout> | undefined
 
 function expediteSetupReveal() {
@@ -1648,7 +1646,6 @@ function expediteSetupReveal() {
 }
 
 function resetRoomRouteState() {
-  clearTimeout(actionDetailTimer)
   clearTimeout(setupRevealTimer)
   roomCode.value = ''
   viewer.value = 'observer'
@@ -1657,7 +1654,7 @@ function resetRoomRouteState() {
   replayError.value = ''
   resetPouchChoice()
   resetSecretStrategyDraft()
-  actionDetail.value = null
+  hideActionDetail()
   splendorMenuOpen.value = false
   splendorMenuTrigger.value = null
   darkSpiritMenuOpen.value = false
@@ -2158,7 +2155,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('click', handlePageClick)
   window.removeEventListener('keydown', handlePageKeydown)
   roomLoadRevision += 1
-  clearTimeout(actionDetailTimer)
   clearTimeout(setupRevealTimer)
   game.clearRoom()
 })
@@ -2322,32 +2318,6 @@ function playableActionIdentity(action: PlayableAction): string {
   return parts.length ? `${playableActionName(action)}；${parts.join('；')}` : playableActionName(action)
 }
 
-function showActionDetail(action: PlayableAction) {
-  clearTimeout(actionDetailTimer)
-  actionDetail.value = playableActionDetail(action) || null
-}
-
-function showTextActionDetail(text: string) {
-  clearTimeout(actionDetailTimer)
-  actionDetail.value = text || null
-}
-
-function hideActionDetail() {
-  clearTimeout(actionDetailTimer)
-  actionDetail.value = null
-}
-
-function startActionDetail(action: PlayableAction) {
-  clearTimeout(actionDetailTimer)
-  actionDetailTimer = setTimeout(() => {
-    actionDetail.value = playableActionDetail(action) || null
-  }, 450)
-}
-
-function cancelActionDetail() {
-  clearTimeout(actionDetailTimer)
-}
-
 function phaseLabel(value: string): string {
   const labels: Record<string, string> = {
     ActiveEffects: '效果處理',
@@ -2401,7 +2371,7 @@ function formationChoiceLabel(formationId: string): string {
 .battle-layout { @apply relative grid min-h-0 flex-1; grid-template-columns: minmax(0, 1fr) clamp(260px, 25vw, 360px); gap: 10px; padding: 10px; }
 .battlefield-nav { @apply pointer-events-none absolute z-[46]; inset: 10px calc(clamp(260px, 25vw, 360px) + 20px) 10px 10px; }
 .battlefield-nav > * { pointer-events: auto; }
-.mobile-event-summary { @apply hidden; }
+.mobile-event-summary, .selection-count { @apply hidden; }
 .action-candidates p { color: var(--battle-text-secondary); font-size: 12px; }
 .spirit-level-picker { @apply relative; }
 .spirit-level-trigger { @apply grid min-h-8 min-w-12 place-items-center border border-[var(--app-border-strong)] bg-[var(--app-surface-raised)] px-2.5 py-1.5 text-[10px] text-[var(--app-text)] hover:border-[var(--app-accent)]; }
@@ -2414,8 +2384,6 @@ function formationChoiceLabel(formationId: string): string {
 .action-processing { @apply rounded-full px-3 py-1 text-center text-[10px]; color: #f0d18a; background: rgba(119,89,30,.3); }
 .action-error { @apply text-[#d79587]; }
 .action-prompt { @apply text-[var(--app-text-muted)]; }
-.action-detail { @apply pointer-events-none sticky bottom-0 z-8 text-left; }
-.action-detail strong { @apply mr-2 text-gold-light; }
 .room-waiting-status { @apply flex flex-none flex-wrap items-baseline justify-center gap-x-3 border-b border-[var(--app-border)] bg-[var(--app-surface-raised)] px-3 py-1.5 text-center text-xs text-[var(--app-text-muted)]; overflow-wrap: anywhere; }
 .room-waiting-status strong { color: var(--app-text); }
 .virtual-formation-card-dialog { @apply max-w-[min(560px,calc(100vw-32px))]; }
@@ -2463,12 +2431,51 @@ function formationChoiceLabel(formationId: string): string {
   .game-sidebar { @apply hidden; }
   .mobile-event-summary { @apply flex min-w-0 items-center gap-2 border-0 px-3 py-2 text-left; background: linear-gradient(135deg, rgba(239,255,246,.14), transparent 60%), color-mix(in srgb, var(--app-surface-raised) 70%, transparent); box-shadow: 0 -8px 22px rgba(0,0,0,.18); -webkit-backdrop-filter: blur(20px) saturate(1.24); backdrop-filter: blur(20px) saturate(1.24); }
   .mobile-event-summary strong { @apply shrink-0 font-serif text-[11px] text-gold-light; }
-  .mobile-event-summary span { @apply min-w-0 flex-1 truncate text-[9px] text-muted; }
+  .mobile-event-summary .record-preview { @apply min-w-0 flex-1 truncate text-[12px] text-muted; }
+  .record-preview b { color: var(--app-text); }
+  .record-preview span::before { content: ' · '; }
+  .mobile-event-summary svg { flex: none; color: var(--app-text); }
+  .record-hp-changes { display: grid; gap: 1px; font-size: 12px; color: var(--app-danger); }
+  .record-hp-changes .healed { color: var(--app-success); }
 }
 
 @media (max-width: 600px) {
   .battlefield-back { top: 10px; left: 10px; }
   :scope[data-in-game="false"] .battlefield-back { width: 44px; height: 44px; border-radius: 50%; color: #f1ecdc; }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+  :scope[data-in-game="true"] .battlefield-back {
+    top: 5px;
+    left: 7px;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 50%;
+    color: #fff8e4;
+    background: rgba(12,31,28,.82);
+  }
+  :scope[data-in-game="true"] > :is(.room-operation-clock,.competition-clock,.room-waiting-status,.form-error) {
+    min-height: 54px;
+    padding-right: 56px;
+  }
+  .observer-leave { top: auto; bottom: 2px; right: 6px; min-height: 44px; padding: 0 10px; }
+  .battle-layout:has(.observer-leave) { grid-template-rows: minmax(0, 1fr) 48px; }
+  .battle-layout:has(.observer-leave) .mobile-event-summary { margin-right: 84px; }
+  .mobile-event-summary {
+    min-height: 48px;
+    padding: 6px 12px;
+    gap: 10px;
+    background: var(--app-surface-raised);
+    border-top: 1px solid var(--app-border);
+    box-shadow: none;
+  }
+  .mobile-event-summary strong { font-size: 14px; }
+  .mobile-event-summary .record-preview { display: grid; gap: 1px; font-size: 12px; line-height: 1.4; color: color-mix(in srgb, var(--app-text) 78%, var(--app-surface)); }
+  .record-preview b { font-size: 13px; }
+  .record-preview > * { overflow: hidden; text-overflow: ellipsis; }
+  .record-preview span::before { content: none; }
+  .selection-count { display: inline; white-space: nowrap; color: var(--app-accent-strong); }
+  .action-prompt { font-size: 13px; color: var(--battle-text-secondary); }
 }
 }
 
@@ -2483,14 +2490,32 @@ function formationChoiceLabel(formationId: string): string {
 .event-sheet-portal .event-sheet-feed { @apply min-h-0 overflow-y-auto p-4; overscroll-behavior: contain; }
 .event-sheet-portal .new-event-button { @apply mx-auto mt-2 border border-[var(--app-accent)] bg-[var(--app-surface-muted)] px-3 py-1.5 text-[10px] text-gold-light; }
 
+@media (max-width: 600px) and (orientation: portrait) {
+  .event-sheet-portal .event-sheet header button { width: 44px; height: 44px; border-radius: 50%; }
+  .event-sheet-portal .event-sheet { background: var(--app-surface-raised); }
+}
+
+/* 說明浮在操作區外，不改變按鈕位置，也不攔截指標。 */
+.anchored-surface.action-detail {
+  width: max-content;
+  max-width: min(26rem, 100vw - 24px);
+  padding: 9px 13px;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 12px;
+  background: var(--app-surface-raised);
+  color: var(--app-text);
+  box-shadow: var(--app-shadow-md);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 /* Teleport 後的選單已不再位於 action-dock，仍沿用原本的視覺樣式。 */
 .anchored-surface.spirit-level-options { @apply grid min-w-20 gap-1 p-1; border: 1px solid color-mix(in srgb, var(--app-border-strong) 82%, transparent); border-radius: 12px; background: linear-gradient(140deg, color-mix(in srgb, var(--app-text) 9%, transparent), transparent 64%), color-mix(in srgb, var(--app-surface-muted) 88%, transparent); box-shadow: inset 0 1px color-mix(in srgb, var(--app-text) 12%, transparent), var(--app-shadow-md); -webkit-backdrop-filter: blur(18px) saturate(1.25); backdrop-filter: blur(18px) saturate(1.25); }
-.anchored-surface.spirit-level-options button { @apply min-h-7 whitespace-nowrap px-2 py-1 text-[10px] text-[var(--app-text)]; border: 1px solid rgba(245,253,247,.18); border-radius: 8px; background: rgba(237,255,244,.07); transition: transform .16s ease, background .16s ease, border-color .16s ease, color .16s ease; }
+.anchored-surface.spirit-level-options button { @apply min-h-7 whitespace-nowrap px-2 py-1 text-[10px] text-[var(--app-text)]; border: 1px solid rgba(245,253,247,.18); border-radius: 8px; background: rgba(237,255,244,.07); transition: background .16s ease, border-color .16s ease, color .16s ease; }
 .anchored-surface.spirit-level-options button:hover, .anchored-surface.spirit-level-options button:focus-visible { border-color: rgba(226,196,111,.8); background: rgba(255,255,255,.13); outline-color: #d1ad62; }
-.anchored-surface.spirit-level-options button:hover { transform: translateY(-1px); }
 .anchored-surface.spirit-level-options.splendor-level-options { border-color: rgba(232,140,93,.62); background: radial-gradient(ellipse at 12% 0%, rgba(232,140,93,.2), transparent 70%), linear-gradient(140deg, rgba(239,255,246,.15), transparent 64%), color-mix(in srgb, #142820 84%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.22), 0 0 18px rgba(232,140,93,.12), 0 10px 24px rgba(0,0,0,.38); }
 .anchored-surface.spirit-level-options.splendor-level-options button:hover, .anchored-surface.spirit-level-options.splendor-level-options button:focus-visible { border-color: #f3a16f; background: rgba(232,140,93,.18); color: #ffd0aa; outline-color: #f3a16f; }
-.anchored-surface.spirit-level-options.splendor-level-options button:hover { transform: translateY(-1px); }
 .modal-shell.choice-overlay { @apply fixed inset-0 z-[70] grid place-items-center p-4 text-center; background: transparent; }
 .modal-shell.choice-overlay > .modal-shell-backdrop { background: var(--app-choice-overlay); backdrop-filter: blur(5px); }
 .modal-shell.choice-overlay > .choice-overlay-panel { @apply relative z-1 max-h-[calc(100dvh-32px)] w-full max-w-[560px] text-[var(--app-text)]; border: 1px solid rgba(245,253,247,.28); border-radius: 20px; background: radial-gradient(ellipse at 90% 100%, rgba(114,172,137,.12), transparent 58%), linear-gradient(140deg, rgba(239,255,246,.19), rgba(122,174,143,.035) 45%, transparent 76%), color-mix(in srgb, var(--app-surface-raised) 78%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.28), var(--app-shadow-lg); -webkit-backdrop-filter: blur(24px) saturate(1.32); backdrop-filter: blur(24px) saturate(1.32); }
@@ -2517,8 +2542,8 @@ function formationChoiceLabel(formationId: string): string {
 .modal-shell.choice-overlay .choice-cards { @apply flex max-w-[min(620px,calc(100vw-48px))] flex-wrap justify-center gap-2; }
 .modal-shell.choice-overlay .choice-cards .choice-card { width: clamp(76px, 11vw, 112px); }
 .modal-shell.choice-overlay .choice-options { @apply mt-3 flex max-w-[min(620px,calc(100vw-48px))] flex-wrap justify-center gap-2; }
-.modal-shell.choice-overlay .choice-options button { @apply min-h-10 border px-3 py-2 text-xs text-[var(--app-text)] disabled:cursor-not-allowed disabled:opacity-45; border-color: rgba(245,253,247,.23); border-radius: 10px; background: linear-gradient(135deg, rgba(239,255,246,.13), transparent 64%), rgba(237,255,244,.07); box-shadow: inset 0 1px rgba(255,255,255,.14); transition: background .16s ease, border-color .16s ease, transform .16s ease; }
-.modal-shell.choice-overlay .choice-options button:hover:not(:disabled) { transform: translateY(-1px); border-color: rgba(226,196,111,.78); background-color: rgba(255,255,255,.13); color: #f4d78b; }
+.modal-shell.choice-overlay .choice-options button { @apply min-h-10 border px-3 py-2 text-xs text-[var(--app-text)] disabled:cursor-not-allowed disabled:opacity-45; border-color: rgba(245,253,247,.23); border-radius: 10px; background: linear-gradient(135deg, rgba(239,255,246,.13), transparent 64%), rgba(237,255,244,.07); box-shadow: inset 0 1px rgba(255,255,255,.14); transition: background .16s ease, border-color .16s ease; }
+.modal-shell.choice-overlay .choice-options button:hover:not(:disabled) { border-color: rgba(226,196,111,.78); background-color: rgba(255,255,255,.13); color: #f4d78b; }
 .modal-shell.choice-overlay .choice-options button:focus-visible { @apply border-[#d1ad62] outline-2 outline-offset-2 outline-[#d1ad62]; }
 .modal-shell.choice-overlay .choice-options button.selected, .modal-shell.choice-overlay .choice-options button[aria-pressed="true"] { @apply font-bold; border-color: var(--app-accent); background: var(--app-accent); color: var(--app-on-accent); box-shadow: 0 0 0 2px var(--app-accent-soft); }
 .modal-shell.choice-overlay .choice-actions { @apply mt-5; }

@@ -178,6 +178,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateViewport))
   .battlefield-detail-panel > header { @apply pt-4; }
 }
 
+@media (max-width: 600px) and (orientation: portrait) {
+  .battlefield-detail-panel h2 { white-space: normal; overflow-wrap: anywhere; }
+  .battlefield-detail-panel header button { width: 44px; height: 44px; border-radius: 50%; }
+  .detail-response-callout button { min-height: 44px; }
+  .detail-response-callout div span { font-size: 12px; }
+}
+
 @media (prefers-reduced-motion: no-preference) and (max-width: 1199px) {
   .battlefield-detail-panel { animation: battlefield-sheet-in 160ms ease-out; }
 }

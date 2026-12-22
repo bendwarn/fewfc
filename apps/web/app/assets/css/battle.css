@@ -177,3 +177,71 @@
 @media (prefers-reduced-motion: reduce) {
   .battle-action-options button { transition: none; }
 }
+
+/* 直向牌桌把能力、行動的說明放在按鈕上方，空狀態只保留一行提示。 */
+.portrait-table .battle-turn-controls { gap: 5px; padding: 0; }
+.portrait-table .battle-action-group {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 13px;
+}
+.portrait-table .battle-action-label {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0;
+  border: 0;
+}
+.portrait-table .battle-action-label :is(h2, h3) { font-size: 14px; line-height: 18px; }
+.portrait-table .battle-action-label :is(small, span) { max-width: none; font-size: 12px; }
+.portrait-table .battle-action-group > .battle-action-options { grid-row: auto; }
+.portrait-table .battle-action-options:empty { display: none; }
+.portrait-table .battle-action-options { gap: 6px; align-items: center; }
+.portrait-table .battle-action-options > button,
+.portrait-table .battle-action-options > div > button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 5px 8px;
+  font-size: 14px;
+  border-radius: 9px;
+  box-shadow: none;
+  background: var(--glass-surface-strong);
+}
+.portrait-table .battle-action-options > * { flex: auto; }
+.portrait-table .battle-action-options > div > button { width: 100%; }
+.portrait-table .battle-action-group--primary button {
+  color: var(--app-accent-strong);
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+  font-weight: 600;
+}
+@container (max-height: 235px) {
+  .portrait-table .battle-turn-controls { gap: 4px; }
+  .portrait-table .battle-action-group { padding: 4px 7px; gap: 3px; }
+  .portrait-table .battle-action-group:has(> .action-prompt, > .battle-action-options > p:only-child) {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding-block: 7px;
+    gap: 8px;
+  }
+  .portrait-table .battle-action-group:has(> .action-prompt, > .battle-action-options > p:only-child) > :not(.battle-action-label) {
+    grid-column: 2;
+  }
+  .portrait-table .battle-action-group:has(> .action-prompt, > .battle-action-options > p:only-child) small {
+    position: absolute;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container (max-height: 213px) {
+  .portrait-table .battle-action-group { padding: 3px 5px; gap: 5px; }
+  .portrait-table .battle-action-group:has(.battle-action-options button) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .portrait-table .battle-action-group:has(.battle-action-options button) .battle-action-options { grid-area: 1 / 2; gap: 4px; }
+  .portrait-table .battle-action-options > button,
+  .portrait-table .battle-action-options > div > button { padding-inline: 4px; }
+  .portrait-table .battle-action-label { flex-direction: column; justify-content: center; gap: 1px; }
+  .portrait-table .battle-action-label small { position: absolute; clip-path: inset(50%); }
+}

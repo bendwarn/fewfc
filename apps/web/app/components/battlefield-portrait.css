@@ -1,0 +1,217 @@
+/* 手機直向對局以玩家、牌桌、手牌三區分配可用高度。 */
+.battlefield.portrait-table {
+  --glass-stroke: color-mix(in srgb, var(--app-text) 20%, transparent);
+  --glass-surface-strong: color-mix(in srgb, var(--app-surface-raised) 90%, #29554a);
+  --battle-glass-fill: linear-gradient(130deg, #659c8f18, transparent 70%), color-mix(in srgb, var(--app-surface) 93%, transparent);
+  --battle-glass-shadow: 0 3px 7px #07130d24;
+  --battle-text-secondary: color-mix(in srgb, var(--app-text) 83%, var(--app-surface));
+  grid-template-rows: 44px 36px 98px minmax(0, 1fr) clamp(142px, 16.5vw + 104px, 174px);
+  gap: 6px;
+  padding: 5px 8px 7px;
+}
+.portrait-table::before { background: linear-gradient(#07171363, #07171342 48%, #07171399); }
+.portrait-table .battle-glass::before { content: none; }
+.portrait-table .battle-stage-strip { padding: 0 82px 0 46px; }
+.portrait-table .turn-capsule { width: 100%; max-width: 270px; padding: 7px 6px; }
+.portrait-table .turn-capsule.is-your-turn {
+  animation: none;
+  color: #fff6de;
+  background: #122c27f5;
+  border-color: #d8b875;
+  box-shadow: inset 0 0 12px #f0cc7521;
+}
+.portrait-table .turn-capsule.is-your-turn strong { color: #ffda89; text-shadow: none; }
+.portrait-table .turn-capsule strong { font-size: 16px; }
+.portrait-table .turn-number, .portrait-table .turn-phase { font-size: 12px; color: inherit; }
+.portrait-table .environment-chip { right: 48px; top: 7px; width: 30px; height: 30px; color: #fff; background: #162a26; }
+.portrait-table .environment-chip i { width: 100%; height: 100%; font: 700 14px var(--font-serif); color: #fff8e6; }
+/* 左右欄等寬，讓整組血量數字始終對齊各自的隊伍區塊中央。 */
+.portrait-table .team-hp-card {
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+  padding: 6px 8px;
+  gap: 6px;
+}
+.portrait-table .team-hp-label, .portrait-table .team-hp-value small { font-size: 12px; }
+.portrait-table .team-hp-value { font-size: 14px; }
+.portrait-table .team-hp-meter { height: 6px; }
+/* 星辰屬於隊伍。兩隊的血條一併移到下方，保留完整寬度。 */
+.portrait-table .team-hp-strip:has(.team-star) .team-hp-card {
+  height: 100%;
+  grid-template-rows: minmax(0, 1fr) 4px;
+  padding: 2px 5px 4px;
+  gap: 1px 3px;
+  line-height: 1.1;
+}
+.portrait-table .team-hp-strip:has(.team-star) .team-hp-meter { grid-area: 2 / 1 / 3 / -1; height: 4px; }
+.portrait-table .team-star { grid-area: 1 / 3; justify-self: end; font-size: clamp(11px, 2.8vw, 12px); }
+
+/* 三個席位始終等寬，手牌按鈕與棄牌按鈕各有獨立格子。 */
+.portrait-table .player-seat { border-radius: 13px; padding: 3px; gap: 2px; }
+.portrait-table .player-seat.acting { border-color: #d6b461; box-shadow: inset 0 0 0 1px #d6b46155; }
+.portrait-table .player-seat.needs-response { border-color: #60baa0; box-shadow: inset 0 0 0 1px #60baa088; }
+.portrait-table.four-player .seat-top { grid-template: 44px 44px / minmax(0, 1fr) auto; }
+.portrait-table .player-seat .player-detail-toggle {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  display: flex;
+  min-width: 0;
+  height: 44px;
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1.35;
+  gap: 2px;
+}
+.portrait-table .seat-top .player-detail-toggle { flex-direction: column; align-items: stretch; }
+.seat-title, .seat-meta { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.seat-facts { display: contents; }
+.seat-title strong, .seat-profession { overflow: hidden; text-overflow: ellipsis; }
+.seat-title strong { font-weight: 700; font-size: 14px; }
+.seat-title svg, .seat-chevron { margin-left: auto; flex: none; color: var(--app-text-muted); }
+.seat-chevron { font-size: 16px; line-height: 1; }
+.seat-meta { color: var(--battle-text-secondary); font-size: 12px; }
+.seat-meta b { flex: none; color: var(--app-danger); font-weight: 600; }
+.seat-meta .ally { color: var(--app-success); }
+.seat-pouch { font-size: 13px; color: var(--app-accent-strong); }
+.seat-notice { font-size: 12px; font-weight: 700; color: var(--app-accent-strong); white-space: nowrap; }
+/* 上排的隊伍與姓名並列，職業和精靈共用一列，不增加座位高度。 */
+.portrait-table:has(.seat-top .player-spirit) .seat-top .player-detail-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  .seat-meta { display: contents; }
+  .seat-facts { grid-column: 1 / -1; display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: inherit; }
+  .seat-profession { flex: none; }
+  .seat-title { gap: 2px; }
+  .seat-title svg { margin-left: 0; width: 12px; }
+  .connection-dot { width: 6px; height: 6px; }
+}
+/* 窄欄直接顯示精靈名稱與數值，讀屏和詳情保留完整靈力說明。 */
+.seat-top .spirit-power-label { display: inline-block; width: 0; overflow: hidden; vertical-align: top; }
+.portrait-table .seat-top .compact-hand-count {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  padding: 0;
+  text-align: center;
+  font-size: 12px;
+}
+.portrait-table .seat-top .compact-hand-button {
+  display: flex;
+  justify-self: stretch;
+  align-items: center;
+  flex-direction: column;
+  min-height: 44px;
+  background: var(--app-accent-soft);
+  color: var(--app-accent-strong);
+}
+.known-count { display: flex; gap: 3px; align-items: center; }
+.portrait-table .seat-top .seat-discard-control { grid-row: 2; grid-column: 2; }
+.portrait-table .shared-discard-dock { margin: 4px 0; top: 0; left: 0; }
+.portrait-table:not(.four-player) .seat-top {
+  grid-template: 1fr / clamp(95px, 25vw, 120px) minmax(0, 1fr) auto auto;
+  column-gap: 3px;
+}
+.portrait-table:not(.four-player) .seat-top .player-detail-toggle { grid-column: 1; height: 100%; }
+.portrait-table:not(.four-player) .seat-top .player-detail-toggle:has(.player-spirit) { padding-inline: 2px; }
+.portrait-table:not(.four-player) .seat-top .seat-hand-backs { grid-row: 1; padding-inline: 0; }
+.portrait-table:not(.four-player) .seat-top .compact-hand-button { grid-area: 1 / 3; min-width: 44px; }
+.portrait-table:not(.four-player) .seat-top .seat-discard-control { grid-area: 1 / 4; }
+
+/* 手牌區以五張為基準，更多手牌只捲動這一列。 */
+.portrait-table .seat-bottom { grid-template: 44px minmax(0, 1fr) / minmax(0, 1fr) auto; }
+.portrait-table .seat-bottom .player-detail-toggle { grid-column: 1; gap: 10px; justify-content: space-between; }
+.portrait-table .seat-bottom .seat-meta { display: contents; }
+.portrait-table .seat-bottom :is(.seat-profession, .seat-pouch) { flex: none; }
+.portrait-table .seat-bottom .player-detail-toggle:has(.player-spirit) { gap: 5px; }
+.portrait-table .seat-bottom .player-spirit { min-width: 3em; }
+.portrait-table .seat-bottom .seat-discard-control { grid-column: 2; }
+.portrait-table .seat-bottom .seat-hand {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  height: 100%;
+  container-type: size;
+  justify-content: flex-start;
+  padding: 14px 5px 5px;
+  gap: 6px;
+  scrollbar-width: none;
+}
+.portrait-table .seat-bottom .seat-hand :deep(.playing-card) {
+  width: min(66px, (100cqw - 24px) / 5, 65cqh);
+  min-width: 44px;
+  flex-shrink: 0;
+}
+.portrait-table .seat-hand :deep(.playing-card:first-child) { margin-left: auto; }
+.portrait-table .seat-hand :deep(.playing-card:last-child) { margin-right: auto; }
+
+/* 操作靠近手牌，留給陣法的空間隨可用高度伸縮。 */
+.portrait-table .center-stack {
+  container-type: size;
+  grid-template-rows: minmax(54px, 1fr) max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 4px;
+}
+.portrait-table .action-dock-slot { max-height: calc(100cqh - 58px); }
+/* 瀏覽器工具列或計時提示壓縮高度時，陣法與操作共用捲動區。 */
+@container (max-height: 155px) {
+  .portrait-table .action-dock-slot { max-height: none; overflow: visible; }
+}
+.portrait-table .action-dock { height: auto; max-height: inherit; }
+.portrait-table .formation-field { container-type: size; align-content: center; padding: 0 4px; }
+.portrait-table .formation-field-heading { display: none; }
+.portrait-table .previous-formation {
+  grid-template: auto auto / auto auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  color: #fff8dc;
+  text-shadow: 0 1px 4px #081912, 0 1px 6px #071713;
+}
+.portrait-table .previous-formation :is(small, strong) {
+  max-width: 45vw;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+.portrait-table .previous-formation p { font-size: 13px; }
+.portrait-table .formation-cards { grid-column: 1 / -1; min-height: 0; gap: 5px; padding: 0; }
+.portrait-table .formation-cards :deep(.formation-card) { width: min(12vw, 60px, max(22px, (100cqh - 28px) * .65)); }
+.portrait-table:not(.personal-deck) .previous-formation { padding-inline: 46px; }
+.portrait-table:not(.personal-deck) .previous-formation :is(small, strong) { max-width: 33vw; }
+
+@media (max-height: 660px) {
+  .battlefield.portrait-table:not(.four-player) { --seat-height: 76px; }
+  .battlefield.portrait-table { grid-template-rows: 44px 30px var(--seat-height, 96px) minmax(0, 1fr) clamp(145px, 16vw + 98px, 159px); gap: 4px; padding-bottom: 4px; }
+}
+@media (max-height: 540px) {
+  .battlefield.portrait-table { grid-template-rows: 44px 30px var(--seat-height, 98px) minmax(0, 1fr) 138px; }
+  .portrait-table .seat-bottom .seat-hand { padding-block: 12px 4px; }
+}
+@media (max-width: 414px) {
+  .seat-top .seat-meta:has(.seat-notice) .seat-profession { position: absolute; clip-path: inset(50%); }
+}
+@media (max-width: 360px) {
+  .portrait-table .turn-capsule-heading { gap: 4px; }
+  .portrait-table .seat-meta { gap: 2px; }
+  .portrait-table:has(.seat-top .player-spirit) .seat-top .player-detail-toggle { padding-inline: 1px; }
+  .seat-bottom .spirit-power-label { display: inline-block; width: 0; overflow: hidden; vertical-align: top; }
+  .portrait-table .seat-title { gap: 3px; }
+  .portrait-table .seat-title strong { font-size: 13px; }
+  .portrait-table .turn-capsule strong { font-size: 14px; }
+  .portrait-table .seat-bottom .player-detail-toggle { gap: 5px; font-size: 12px; }
+  .portrait-table .seat-bottom .seat-chevron { display: none; }
+  .portrait-table .seat-pouch { font-size: 12px; }
+  .portrait-table .team-hp-card { padding-inline: 5px; gap: 4px; }
+}
+
+@container (max-height: 204px) {
+  .portrait-table .previous-formation { min-height: 0; row-gap: 2px; }
+  .portrait-table .formation-cards :deep(.formation-card) { width: min(46px, max(20px, (100cqh - 22px) * .64)); }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+  .battlefield.is-finished .environment-chip { right: 46px; }
+}

@@ -4,6 +4,7 @@ import type {
   PublicGameState,
   PublicLastCompletedTurnDiscard,
   TeamId,
+  TeamHp,
 } from '../types/fewfc'
 
 type BattlefieldPileState = Pick<PublicGameState,
@@ -76,4 +77,23 @@ export function gameResultText(state: PublicGameState, teamLabel: (team: TeamId)
   if (aliveTeams.length === 1) return `${teamLabel(aliveTeams[0]!.team)} 勝利`
 
   return '戰局結束'
+}
+
+export function battleHpLabel(team: TeamId, index: number, ownTeam?: TeamId) {
+  if (!ownTeam) return `第 ${index + 1} 隊`
+  return team === ownTeam ? '我方' : '對方'
+}
+
+export function battleHpChanges(
+  previous: readonly TeamHp[],
+  current: Pick<PublicGameState, 'hp' | 'players'>,
+  viewer: PlayerId,
+) {
+  const ownTeam = current.players.find(player => player.id === viewer)?.team
+  return current.hp.flatMap(({ team, hp }, index) => {
+    const before = previous.find(entry => entry.team === team)
+    if (!before || before.hp === hp) return []
+    const label = battleHpLabel(team, index, ownTeam)
+    return [{ team, label, delta: hp - before.hp }]
+  })
 }

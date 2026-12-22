@@ -4,7 +4,7 @@ import { createExampleGameState, createFourPlayerGameState, exampleCards } from 
 
 export type RoomPageScenario = 'actions' | 'discard' | 'initial-pouch' | 'chain' | 'card-choice' | 'pouch-ability'
   | 'full-waiting' | 'guest-waiting' | 'observer-waiting'
-  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer'
+  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer' | 'mobile-battle' | 'mobile-battle-status'
 
 const formation: PlayableAction = {
   type: 'performFormation', commandRole: 'action', id: 'confluence:imprisoning-array', name: '禁錮法陣', category: 'Spell',
@@ -15,7 +15,8 @@ const formation: PlayableAction = {
 }
 
 export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
-  const hasNamedComputers = scenario === 'named-computer'
+  const mobileBattle = scenario === 'mobile-battle' || scenario === 'mobile-battle-status'
+  const hasNamedComputers = scenario === 'named-computer' || mobileBattle
   const fullRoom = scenario === 'full-waiting' || scenario === 'guest-waiting' || scenario === 'observer-waiting'
   const state = hasNamedComputers || fullRoom ? createFourPlayerGameState() : createExampleGameState()
   state.status = 'InProgress'
@@ -81,6 +82,48 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     response.metadata.members = response.metadata.members.filter(member => member.owner)
     response.metadata.computerPlayers = ['bob', 'carol', 'dave']
     response.metadata.computerPlayerNames = { bob: '葉知弦', carol: '聞溪', dave: '梁星渡' }
+  }
+  if (mobileBattle) {
+    const hand: PublicCard[] = [
+      exampleCards[2]!, exampleCards[1]!,
+      { id: 4, element: 'Fire', level: 4, label: '火 4', secretStrategies: [] },
+      { id: 5, element: 'Water', level: 5, label: '水 5', secretStrategies: [] },
+      { id: 6, element: 'Metal', level: 5, label: '金 5', secretStrategies: [] },
+    ]
+    state.turnNumber = 6
+    state.phase = 'ActiveEffects'
+    state.environment = null
+    state.hp = [{ team: 'sun', hp: 226 }, { team: 'moon', hp: 244 }]
+    state.initialHp = state.hp.map(({ team }) => ({ team, hp: 250 }))
+    if (scenario === 'mobile-battle-status') {
+      state.teamStars = [{ team: 'sun', star: 'Wood' }, { team: 'moon', star: 'Metal' }]
+      state.spirits = [
+        { player: 'alice', spirit: 'Water', power: 4 },
+        { player: 'bob', spirit: 'Fire', power: 2 },
+        { player: 'dave', spirit: 'Earth', power: 6 },
+      ]
+    }
+    response.metadata.members[0]!.displayName = 'YunShan'
+    response.metadata.computerPlayerNames = { bob: '溫映星', carol: '喬觀瀾', dave: '梁星渡' }
+    state.hands[0]!.cards = { kind: 'known', cards: hand }
+    state.hands[3]!.cards = { kind: 'partiallyKnown', cards: [null, null, null, { ...deckCards[0]!, id: 26 }] }
+    state.professions = state.turnOrder.map(player => ({ player, id: 'story', name: player === 'alice' ? '晴風士' : '暗行者', abilities: [] }))
+    state.playerDiscards = state.turnOrder.map((player, i) => ({ player, cards: [{ ...hand[i]!, id: i + 10 }] }))
+    state.lastCompletedTurnDiscards = state.playerDiscards.map(({ player, cards }, i) => ({ player, card: cards[0]!, turnNumber: i + 2 }))
+    state.previousTurnFormation = {
+      player: 'dave', formationId: 'triple-water', formationName: '洄水',
+      cards: { kind: 'known', cards: [1, 2, 5].map(level => ({
+        id: level + 30, label: `水 ${level}`, element: 'Water', level, secretStrategies: [],
+      })) },
+    }
+    state.pouches = [{ owner: 'alice', card: { id: 25, element: 'Earth', level: 5, label: '土 5', secretStrategies: [] } }]
+    for (const strategy of ['LureTheTigerAway', 'Retreat'] as const) {
+      playableActions.push({ type: 'triggerSecretStrategy', commandRole: 'activeEffect', option: {
+        type: 'noInput', sourceCard: 25, strategy, detail: { consequences: [] },
+      } })
+    }
+    playableActions.push({ type: 'retrievePreviousTurnDiscard', commandRole: 'activeEffect', detail: null })
+    response.battleRecord.turns = [{ turnNumber: 6, title: '第 6 回合', entries: [{ id: 'action', title: '作出選擇', summary: '木 1 移動到新的區域。' }] }]
   }
   if (fullRoom) {
     response.metadata.capacity = 4

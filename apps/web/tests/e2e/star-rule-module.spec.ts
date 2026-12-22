@@ -140,7 +140,7 @@ test('a Star endgame fixture finishes through normal UI play and resets with its
     const active = (await host.locator('.playing-card:enabled:not(.hidden)').count()) ? host : guest
     await active.locator('.playing-card:enabled:not(.hidden)').first().click()
     const attack = active.locator(
-      '.action-panel .action-candidates button[title*="進行五行攻擊"]',
+      '.action-panel .action-candidates button[aria-description*="進行五行攻擊"]',
     )
     await expect(attack).toBeVisible()
     const command = waitForGameCommand(active, action => action.type === 'performFormation')

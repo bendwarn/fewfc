@@ -4,12 +4,14 @@
     v-bind="attrs"
     :type="selectable ? 'button' : undefined"
     class="playing-card game-card"
+    :data-hand-layout="handLayout"
     :class="[
       cardElementClass(card?.element),
       {
         hidden,
         selected,
         'is-disabled': disabled,
+        'is-previewed': handPreview,
         'has-interpretation': interpretation,
       },
     ]"
@@ -39,7 +41,10 @@
       <span v-if="!hidden" class="card-level">{{ card?.level ?? '' }}</span>
       <span v-if="!hidden" class="card-element">{{ cardElementGlyph(card?.element) }}</span>
     </span>
-    <span v-if="selected" class="game-card-selected" aria-hidden="true">✓ <b>已選</b></span>
+    <span v-if="handLayout === 'portrait' && !hidden && card && imagePath && !imageFailed" class="card-index" aria-hidden="true">
+      {{ cardElementGlyph(card.element) }} {{ card.level }}
+    </span>
+    <span v-if="selected" class="game-card-selected" aria-hidden="true">✓ <b v-if="handLayout !== 'portrait'">已選</b></span>
     <span
       v-if="interpretation"
       class="card-interpretation-badge"
@@ -48,13 +53,20 @@
   </component>
 
   <Teleport to="body">
-    <div v-if="previewVisible" class="game-card-preview-layer" aria-hidden="true">
+    <div
+      v-if="handPreview || previewVisible"
+      class="game-card-preview-layer"
+      :class="{ 'hand-preview': handPreview }"
+      :style="handPreview ? { '--hand-top': handPreview.handTop + 'px' } : undefined"
+      aria-hidden="true"
+    >
       <div class="game-card-preview">
         <img v-if="imagePath && !imageFailed" :src="imagePath" alt="" draggable="false">
         <div v-else class="game-card-preview-fallback" :class="cardElementClass(card?.element)">
           <span v-if="!hidden">{{ cardElementGlyph(card?.element) }} {{ card?.level }}</span>
           <span v-else>牌背</span>
         </div>
+        <span v-if="!hidden && card" class="preview-caption">{{ card.label }}</span>
         <span v-if="interpretation" class="card-interpretation-badge">{{ interpretation.label }}</span>
       </div>
     </div>
@@ -79,6 +91,8 @@ const props = withDefaults(defineProps<{
   hidden?: boolean
   selectable?: boolean
   selected?: boolean
+  handLayout?: 'standard' | 'portrait'
+  handPreview?: { handTop: number } | null
   disabled?: boolean
   shortcut?: string
   interpretations?: CardInterpretationPresentation[]
@@ -129,7 +143,7 @@ function suppressUpcomingClick() {
 }
 
 function startLongPress(event: PointerEvent) {
-  if (event.button !== 0 || !imagePath.value) return
+  if (props.handPreview !== undefined || event.button !== 0 || !imagePath.value) return
   clearLongPressTimer()
   longPressActivated = false
   longPressTimer = setTimeout(() => {
@@ -276,7 +290,100 @@ onBeforeUnmount(() => {
 }
 .game-card-preview img,
 .game-card-preview-fallback { display: grid; width: 100%; height: 100%; place-items: center; border-radius: inherit; object-fit: cover; }
+/* 手牌使用自己的選取提示，陣法、棄牌與選牌視窗沿用一般卡片。 */
+.game-card[data-hand-layout="standard"] .game-card-selected { display: none; }
+.game-card[data-hand-layout="standard"].selected {
+  border-color: var(--battle-accent);
+  box-shadow: 0 0 0 2px #f0d894, 0 0 18px rgba(255, 219, 133, .5), 0 15px 26px rgba(0,0,0,.32);
+}
+.game-card[data-hand-layout="portrait"].selected {
+  border-color: #ffd673;
+  box-shadow: 0 0 0 2px #ffd673, 0 4px 10px #0005;
+}
+@media (hover: hover) {
+  button.game-card[data-hand-layout]:not(:disabled, .selected):hover {
+    border-color: var(--app-accent);
+    box-shadow: 0 0 0 2px var(--app-accent), 0 4px 12px rgba(0,0,0,.25);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .game-card[data-hand-layout="standard"].selected { transform: translateY(-14px) scale(1.04); }
+  .game-card[data-hand-layout="portrait"].selected { transform: translateY(-9px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-card[data-hand-layout].selected { transform: none; }
+}
+.game-card[data-hand-layout="portrait"] .game-card-selected {
+  display: grid;
+  place-items: center;
+  top: auto;
+  bottom: 3px;
+  left: 3px;
+  transform: none;
+  padding: 0;
+  width: 20px;
+  border: 1px solid #312411;
+  background: #ffda80;
+  color: #292112;
+  font-size: 13px;
+  font-weight: 800;
+}
+.game-card[data-hand-layout="portrait"] .card-interpretation-badge { top: 23px; font-size: 10px; }
+.card-index {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 2px 5px;
+  background: var(--card-ink);
+  color: #fffdf0;
+  font: 800 14px/1.3 var(--font-sans);
+  border-radius: 6px 0 8px 0;
+  box-shadow: 0 1px 3px #0008;
+  white-space: nowrap;
+}
+.preview-caption { display: none; }
+@media (max-width: 600px) and (orientation: portrait) {
+  .game-card-preview { width: min(72vw, 52dvh, 320px); }
+  .preview-caption {
+    position: absolute;
+    display: block;
+    bottom: -36px;
+    width: 100%;
+    text-align: center;
+    font-weight: 700;
+    color: white;
+    text-shadow: 0 1px 4px #000;
+  }
+}
 .game-card-preview .card-interpretation-badge { top: 10px; right: 10px; padding: 7px 9px; font-size: 13px; }
+
+/* 逐張檢視時保留整列手牌，方便對照手指所在的位置。 */
+.game-card.is-previewed { outline: 2px solid #ffdf89; outline-offset: 2px; }
+.hand-preview {
+  height: var(--hand-top);
+  bottom: auto;
+  background: transparent;
+  backdrop-filter: none;
+}
+.hand-preview .game-card-preview {
+  width: min(72vw, 320px, (var(--hand-top) - 32px) * .66);
+  outline: 1px solid #e2c98f;
+  box-shadow: 0 8px 32px #08150ed9;
+}
+.hand-preview .preview-caption {
+  display: block;
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  width: max-content;
+  border: 1px solid #e2c98f;
+  border-radius: 20px;
+  padding: 3px 14px;
+  background: #10211df2;
+  color: #fff8e4;
+  font: 700 16px/1.4 var(--font-sans);
+}
 
 @media (max-width: 600px) {
   .game-card { width: 54px; }

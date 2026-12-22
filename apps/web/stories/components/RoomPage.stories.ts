@@ -22,13 +22,15 @@ function room(scenario: RoomPageScenario) {
     components: { RoomPage, PlayerShell },
     setup() {
       const userId = scenario === 'guest-waiting' ? 'bob' : scenario === 'observer-waiting' ? 'watcher-0' : 'player-story'
-      usePlayerSession().setUser({ id: userId, name: '小明' })
-      provide(playerNotificationsKey, usePlayerNotifications())
       const { response, offeredActions } = createRoomPageFixture(scenario)
+      const name = response.metadata.members.find(member => member.userId === userId)?.displayName ?? '小明'
+      usePlayerSession().setUser({ id: userId, name })
+      provide(playerNotificationsKey, usePlayerNotifications())
       configureRoom(response, offeredActions)
+      return { name }
     },
-    template: scenario.endsWith('-waiting')
-      ? '<PlayerShell display-name="小明" connection-state="connected" :notifications="[]"><RoomPage /></PlayerShell>'
+    template: scenario.endsWith('-waiting') || scenario.startsWith('mobile-battle')
+      ? '<PlayerShell :display-name="name" connection-state="connected" :notifications="[]"><RoomPage /></PlayerShell>'
       : '<div style="display:flex;height:100dvh"><RoomPage /></div>',
   })
 }
@@ -46,6 +48,8 @@ export const ObserverWaiting = meta.story({ render: room('observer-waiting') })
 export const TimedWaiting = meta.story({ render: room('timed-waiting') })
 export const TimedPreparation = meta.story({ render: room('timed-preparation') })
 export const TimedPlaying = meta.story({ render: room('timed-playing') })
+export const MobileBattle = meta.story({ render: room('mobile-battle'), tags: ['story-only-visuals'] })
+export const MobileBattleStatus = meta.story({ render: room('mobile-battle-status'), tags: ['story-only-visuals'] })
 export const NamedComputer = meta.story({ render: room('named-computer') })
 
 export const ActionQueryStates = meta.story({
@@ -63,7 +67,8 @@ export const ActionQueryStates = meta.story({
       const formation = await canvas.findByRole('button', { name: /^禁錮法陣/ })
       formation.focus()
       await expect(formation).toHaveFocus()
-      await expect(canvasElement.querySelector('.action-detail')).toHaveTextContent('所有其他玩家 1 回合內無法行動及抽牌')
+      await expect(formation).toHaveAccessibleDescription('所有其他玩家 1 回合內無法行動及抽牌。')
+      await expect(await within(canvasElement.ownerDocument.body).findByRole('tooltip')).toHaveTextContent('所有其他玩家 1 回合內無法行動及抽牌')
       roomQueryMode.value = 'normal'
       await userEvent.click(card)
       await waitFor(() => expect(canvas.getByText('選擇手牌以尋找可用行動')).toBeVisible())

@@ -9,7 +9,10 @@ test('手機 2v2 戰場顯示電腦玩家的姓名和身分', async ({ page }, t
   await reveal.click({ position: { x: 4, y: 4 } })
   await expect(reveal).toBeHidden()
   for (const label of ['葉知弦（電腦）', '聞溪（電腦）', '梁星渡（電腦）']) {
-    const name = page.locator('.player-seat').getByText(label, { exact: true })
+    const seat = page.getByRole('button', { name: `查看${label}的詳細資訊` })
+    await expect(seat.locator('svg')).toBeVisible()
+    const name = seat.locator('strong')
+    await expect(name).toHaveText(label.replace('（電腦）', ''))
     await expect(name).toBeVisible()
     await expect(name).toBeInViewport()
     expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
