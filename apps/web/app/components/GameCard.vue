@@ -331,13 +331,13 @@ onBeforeUnmount(() => {
 .game-card[data-hand-layout="portrait"] .card-interpretation-badge { top: 23px; font-size: 10px; }
 .card-index {
   position: absolute;
-  left: 0;
+  right: 0;
   top: 0;
   padding: 2px 5px;
   background: var(--card-ink);
   color: #fffdf0;
   font: 800 14px/1.3 var(--font-sans);
-  border-radius: 6px 0 8px 0;
+  border-radius: 0 6px 0 8px;
   box-shadow: 0 1px 3px #0008;
   white-space: nowrap;
 }

@@ -43,11 +43,16 @@ for (const viewport of [{ width: 1672, height: 941 }, { width: 1366, height: 768
       return rect.y + rect.height / 2
     }))
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(2)
-    for (const group of await page.locator('.battle-action-group').all()) {
-      const label = await group.locator('.battle-action-label').boundingBox()
-      const options = await group.locator('.battle-action-options').boundingBox()
-      if (viewport.width <= 600) expect(label!.y + label!.height).toBeLessThanOrEqual(options!.y)
-      else expect(label!.x).toBeGreaterThanOrEqual(options!.x + options!.width)
+    // 操作區進場時會整體上移，標題與選項須在同一幀量測。
+    const groups = page.locator('.battle-action-group')
+    await expect(groups).toHaveCount(2)
+    const gaps = await groups.evaluateAll(elements => elements.map(group => {
+      const label = group.querySelector('.battle-action-label')!.getBoundingClientRect()
+      const options = group.querySelector('.battle-action-options')!.getBoundingClientRect()
+      return { vertical: options.top - label.bottom, horizontal: label.left - options.right }
+    }))
+    for (const gap of gaps) {
+      expect(viewport.width <= 600 ? gap.vertical : gap.horizontal).toBeGreaterThanOrEqual(0)
     }
     const hand = page.locator('.seat-bottom .seat-hand')
     const cards = hand.locator('.playing-card')
@@ -724,7 +729,10 @@ for (const viewport of [{ width: 393, height: 694 }, { width: 320, height: 568 }
     const cards = hand.locator('.playing-card')
     await expect(cards).toHaveCount(5)
     expect(await hand.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
-    await expect(cards.nth(2).locator('.card-index')).toHaveText('火 4')
+    const index = cards.nth(2).locator('.card-index')
+    await expect(index).toHaveText('火 4')
+    await expect(index).toHaveCSS('top', '0px')
+    await expect(index).toHaveCSS('right', '0px')
     const before = (await cards.nth(2).boundingBox())!
     expect(before.width).toBeGreaterThanOrEqual(viewport.width === 393 ? 58 : 44)
     await cards.nth(2).click()
