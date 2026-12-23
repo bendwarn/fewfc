@@ -42,6 +42,9 @@ test('the last notification is reachable in a full list on a small phone', async
   await last.scrollIntoViewIfNeeded()
   await expect(last).toBeInViewport({ ratio: 1 })
   await expect(panel.getByRole('heading')).toBeInViewport({ ratio: 1 })
+  await expect(panel.getByRole('button', { name: '清除這則通知' }).last()).toBeInViewport({ ratio: 1 })
+  await expect(panel.getByRole('button', { name: '全部清除' })).toBeInViewport({ ratio: 1 })
+  await expect(panel.getByRole('button', { name: '開啟瀏覽器通知' })).toBeInViewport({ ratio: 1 })
   expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 })
 

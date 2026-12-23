@@ -1,6 +1,109 @@
-import { expect, test } from '@playwright/test'
-import { playerNotificationStorageKey } from '../../app/lib/player-notifications'
+import { expect, test, type WebSocketRoute } from '@playwright/test'
+import { playerNotificationHandledIdStorageKey, playerNotificationStorageKey } from '../../app/lib/player-notifications'
 import { setupFastTwoPlayerGame, setupFastWaitingRoom, signInAnonymously } from './fixtures'
+
+test('two tabs suppress the foreground battle, send one browser notice in the background and sync clearing', async ({ browser }) => {
+  const game = await setupFastTwoPlayerGame(browser, { enabledRuleModules: [] })
+  const { host, hostContext, gameId } = game
+  const sockets: WebSocketRoute[] = []
+  try {
+    // 無頭瀏覽器中的分頁可同時有焦點。明確指定前景狀態，記錄通知而不打擾測試機使用者。
+    await hostContext.addInitScript(() => {
+      let visible = location.pathname.startsWith('/rooms/')
+      Object.defineProperty(document, 'hasFocus', { value: () => visible })
+      Object.defineProperty(document, 'visibilityState', { get: () => visible ? 'visible' : 'hidden' })
+      window.addEventListener('background-test-tab', () => {
+        visible = false
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      Object.defineProperty(window, 'Notification', { value: class {
+        static permission = 'granted'
+        constructor(_title: string, options: NotificationOptions) {
+          const sent = JSON.parse(sessionStorage.getItem('sent') ?? '[]')
+          sessionStorage.setItem('sent', JSON.stringify([...sent, options.body]))
+        }
+        close() {}
+      } })
+    })
+    await hostContext.routeWebSocket('**/api/notifications/socket', socket => {
+      socket.connectToServer()
+      sockets.push(socket)
+    })
+    await host.reload({ waitUntil: 'domcontentloaded' })
+    await expect(host.locator('.game-page[data-in-game="true"]')).toBeAttached()
+    await expect(host.locator('.connection')).toHaveText('已連線')
+    const lobby = await hostContext.newPage()
+    await lobby.goto('/rooms', { waitUntil: 'domcontentloaded' })
+    await expect(lobby.locator('.connection')).toHaveText('已連線')
+    expect(sockets).toHaveLength(2)
+    const session = await (await hostContext.request.get('/api/auth/get-session')).json()
+    const key = playerNotificationHandledIdStorageKey(session.user.id)
+    async function send(id: string, room: string) {
+      const data = { id, gameId: room, kind: 'yourTurn', message: `輪到你行動（${id}）`, createdAt: new Date().toISOString() }
+      for (const socket of [...sockets].reverse()) socket.send(JSON.stringify({ type: 'notification', data }))
+      await expect.poll(() => host.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{}').ids, key)).toContain(id)
+    }
+    const sent = async () => (await Promise.all([host, lobby].map(page =>
+      page.evaluate(() => JSON.parse(sessionStorage.getItem('sent') ?? '[]') as string[])))).flat()
+
+    await send('foreground', gameId)
+    await expect(lobby.getByRole('button', { name: '檢視通知，0 則' })).toBeVisible()
+    expect(await sent()).toEqual([])
+    await send('elsewhere', 'another-room')
+    await expect(host.getByRole('complementary', { name: '玩家通知' })).toContainText('elsewhere')
+    await host.evaluate(() => window.dispatchEvent(new Event('background-test-tab')))
+    await send('background', gameId)
+    await expect.poll(sent).toHaveLength(2)
+    expect(await sent()).toEqual(expect.arrayContaining(['輪到你行動（elsewhere）', '輪到你行動（background）']))
+    await lobby.getByRole('button', { name: '檢視通知，2 則' }).click()
+    const list = lobby.getByRole('region', { name: '房間通知' })
+    await list.getByRole('listitem').filter({ hasText: 'elsewhere' }).getByRole('button', { name: '清除這則通知' }).click()
+    await expect(list.getByRole('listitem')).toHaveCount(1)
+    await expect(host.locator('.notification-trigger')).toHaveAccessibleName('檢視通知，1 則')
+    await list.getByRole('button', { name: '全部清除' }).click()
+    await expect(list).toContainText('目前沒有通知')
+    await expect(host.locator('.notification-trigger')).toHaveAccessibleName('檢視通知，0 則')
+    await lobby.reload({ waitUntil: 'domcontentloaded' })
+    await expect(lobby.getByRole('button', { name: '檢視通知，0 則' })).toBeVisible()
+  } finally {
+    await game.close()
+  }
+})
+
+test('waiting room notices use the worker after explicit permission on browsers without direct notifications', async ({ browser }) => {
+  const room = await setupFastWaitingRoom(browser, { enabledRuleModules: [] })
+  const visitor = await browser.newContext()
+  const { page, gameId } = room
+  try {
+    // 保留實際的註冊與啟用流程，只替換系統權限對話框和最終顯示。
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'Notification', { value: class {
+        static permission = 'default'
+        static async requestPermission() { return this.permission = 'granted' }
+        constructor() { throw new TypeError('Use showNotification') }
+      } })
+      ServiceWorkerRegistration.prototype.showNotification = async function (title, options) {
+        sessionStorage.setItem('worker-notice', JSON.stringify({ title, gameId: options?.data.gameId }))
+      }
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.waiting-overlay')).toBeVisible()
+    const bell = page.getByRole('button', { name: /檢視通知/ })
+    await bell.click()
+    await page.getByRole('button', { name: '開啟瀏覽器通知' }).click()
+    await expect(page.getByText('已開啟瀏覽器通知')).toBeVisible()
+    await bell.press('Escape')
+    await signInAnonymously(visitor, 'notification visitor')
+    const joined = await visitor.request.post(`/api/games/${gameId}/join`, { data: {} })
+    expect(joined.ok()).toBe(true)
+    await expect(page.getByRole('complementary', { name: '玩家通知' })).toContainText('已加入')
+    await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('worker-notice') ?? '{}')))
+      .toEqual({ title: '五行戰鬥牌', gameId })
+  } finally {
+    await visitor.close()
+    await room.close()
+  }
+})
 
 test('keeps a notification viewable after expiry of the prompt and reload until successful entry', async ({ browser }) => {
   const roomName = `通知保存 ${Date.now()}`

@@ -103,17 +103,27 @@ for (const width of [1280, 377]) {
   })
 }
 
-test('waiting for another player keeps the battlefield accessible on mobile', async ({ page }) => {
-  await page.setViewportSize({ width: 377, height: 734 })
-  await openRoom(page, 'waiting-choice')
-  const status = page.getByRole('status').filter({ hasText: '等待 小華' })
-  await expect(status).toBeVisible()
-  const notice = (await status.boundingBox())!
-  const battlefield = (await page.locator('.battlefield').boundingBox())!
-  expect(notice.y + notice.height).toBeLessThanOrEqual(battlefield.y)
-  await page.getByRole('button', { name: '查看小華的詳細資訊' }).click()
-  await expect(page.getByRole('dialog', { name: /小華/ })).toBeVisible()
-})
+for (const width of [320, 377, 1280]) {
+  test(`等待對方棄牌時戰場不位移，仍可查看玩家詳情（${width}px）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 734 })
+    const positions = async () => {
+      await page.evaluate(async () => { await document.fonts.ready })
+      return page.locator('.battlefield, .team-hp-strip, .player-seat, .seat-profession, .action-dock-slot, .seat-hand, .battlefield-back')
+        .evaluateAll(elements => elements.map(element => {
+          const { x, y, width, height } = element.getBoundingClientRect()
+          return { element: element.classList[0], x, y, width, height }
+        }))
+    }
+    await openRoom(page, 'actions')
+    const before = await positions()
+    await openRoom(page, 'waiting-choice')
+    expect(await positions()).toEqual(before)
+    await expect(page.locator('.turn-capsule')).toHaveText(/等待 小華\s*棄牌/)
+    await expect(page.getByRole('status').filter({ hasText: '等待 小華 棄牌' })).toHaveCount(1)
+    await page.getByRole('button', { name: '查看小華的詳細資訊' }).click()
+    await expect(page.getByRole('dialog', { name: /小華/ })).toBeVisible()
+  })
+}
 
 test('initial pouch matrix provides full-cell selection targets', async ({ page }) => {
   await openRoom(page, 'initial-pouch')

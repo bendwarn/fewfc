@@ -26,6 +26,19 @@ for (const { story, width, left, right } of [
     await expect(leftMeter).toHaveAttribute('aria-valuenow', String(left[1]))
     await expect(rightMeter).toHaveAttribute('aria-valuenow', String(right[1]))
 
+    const labels = healthStrip.locator('.team-hp-label')
+    const colors = await labels.evaluateAll(items => items.map(item => getComputedStyle(item).color))
+    if (story === 'four-player-observer') {
+      expect(colors[0]).toBe(colors[1])
+    } else {
+      expect(colors[0]).not.toBe(colors[1])
+      if (width === 390) {
+        const seats = page.locator('.seat-meta')
+        await expect(seats.getByText('對方', { exact: true }).first()).toHaveCSS('color', colors[0]!)
+        await expect(seats.getByText('我方', { exact: true })).toHaveCSS('color', colors[1]!)
+      }
+    }
+
     const leftBox = (await leftMeter.boundingBox())!
     const rightBox = (await rightMeter.boundingBox())!
     expect(leftBox.x + leftBox.width).toBeLessThanOrEqual(rightBox.x)

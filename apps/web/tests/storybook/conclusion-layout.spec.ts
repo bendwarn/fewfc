@@ -2,6 +2,35 @@ import { expect, test } from '@playwright/test'
 
 const story = (name: string) => `/iframe.html?id=${encodeURIComponent('對局-完整戰場畫面')}--${name}&viewMode=story`
 
+for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+  test(`正式房間結算沿用戰場座位、血量與手牌位置（${viewport.width}px）`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    async function layout(scenario: string) {
+      await page.goto(`/iframe.html?id=${encodeURIComponent('頁面-正式房間')}--mobile-battle-${scenario}&viewMode=story`)
+      await expect(page.locator('.seat-bottom .seat-hand .playing-card')).toHaveCount(5)
+      await expect(page.locator('.setup-reveal')).toBeHidden()
+      await page.evaluate(async () => { await document.fonts.ready })
+      return page.locator('.battle-stage-strip, .team-hp-card, .player-seat, .seat-hand .playing-card, .discard-pile-trigger')
+        .evaluateAll(elements => elements.map(element => {
+          const { x, y, width, height } = element.getBoundingClientRect()
+          return { element: element.classList[0], x, y, width, height }
+        }))
+    }
+    const playing = await layout('status')
+    expect(await layout('finished')).toEqual(playing)
+    const result = page.getByRole('region', { name: '對局結算' })
+    await expect(result.getByRole('heading', { name: '我方 勝利' })).toBeVisible()
+    await expect(result.getByRole('button', { name: '返回房間' })).toBeInViewport({ ratio: 1 })
+    expect(await page.locator('.terminal-resolution').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0)
+    await expect(page.locator('.action-dock-slot, .seat-hand button, .player-seat.acting')).toHaveCount(0)
+    await expect(page.locator('.team-star')).toHaveCount(2)
+    await expect(page.locator('.player-spirit')).toHaveCount(3)
+    if (viewport.width <= 600) await expect(page.locator('.discard-ribbon')).toHaveCount(4)
+    await page.locator('.seat-bottom .discard-pile-trigger').click()
+    await expect(page.getByRole('dialog', { name: /YunShan.*棄牌/ })).toBeVisible()
+  })
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }, { width: 1024, height: 720 }, { width: 760, height: 612 }, { width: 390, height: 844 }, { width: 360, height: 640 }, { width: 320, height: 640 }]) {
   for (const theme of ['terminal-victory', 'terminal-victory-dark']) {
     test(`conclusion stays centered and readable: ${theme} at ${viewport.width}`, async ({ page }, testInfo) => {
@@ -65,6 +94,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768
   }
 }
 
+test('小螢幕的共用棄牌和返回按鈕都可直接操作', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(story('terminal-draw'))
+  const pile = page.locator('.shared-discard-dock .discard-pile-trigger')
+  const action = page.getByRole('button', { name: '返回房間' })
+  for (const control of [pile, action]) {
+    await expect(control).toBeInViewport({ ratio: 1 })
+    const { width, height } = (await control.boundingBox())!
+    expect(Math.min(width, height)).toBeGreaterThanOrEqual(44)
+  }
+  expect(await page.locator('.terminal-resolution').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0)
+})
+
 test('distinct conclusions and perspectives retain their summary and next action', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   for (const [name, heading, summary, action] of [
@@ -82,6 +124,8 @@ test('distinct conclusions and perspectives retain their summary and next action
     await expect(panel.getByText(summary!, { exact: true })).toBeVisible()
     if (action) await expect(panel.getByRole('button', { name: action })).toBeInViewport()
     if (name === 'terminal-replay') {
+      await expect(panel.getByRole('button')).toHaveCount(0)
+      await expect(page.locator('.shared-discard-dock .discard-ribbon')).toBeVisible()
       expect(await panel.evaluate(el => getComputedStyle(el).animationName)).toBe('none')
     }
   }

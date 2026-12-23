@@ -71,8 +71,7 @@
 .seat-title svg, .seat-chevron { margin-left: auto; flex: none; color: var(--app-text-muted); }
 .seat-chevron { font-size: 16px; line-height: 1; }
 .seat-meta { color: var(--battle-text-secondary); font-size: 12px; }
-.seat-meta b { flex: none; color: var(--app-danger); font-weight: 600; }
-.seat-meta .ally { color: var(--app-success); }
+.seat-meta b { flex: none; font-weight: 600; }
 .seat-pouch { font-size: 13px; color: var(--app-accent-strong); }
 .seat-notice { font-size: 12px; font-weight: 700; color: var(--app-accent-strong); white-space: nowrap; }
 /* 上排的隊伍與姓名並列，職業和精靈共用一列，不增加座位高度。 */
@@ -211,7 +210,4 @@
 @container (max-height: 204px) {
   .portrait-table .previous-formation { min-height: 0; row-gap: 2px; }
   .portrait-table .formation-cards :deep(.formation-card) { width: min(46px, max(20px, (100cqh - 22px) * .64)); }
-}
-@media (max-width: 600px) and (orientation: portrait) {
-  .battlefield.is-finished .environment-chip { right: 46px; }
 }

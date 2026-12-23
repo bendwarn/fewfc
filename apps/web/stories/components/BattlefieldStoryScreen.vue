@@ -20,12 +20,8 @@
         @select-card="toggleStoryHandCard"
         @respond-to-choice="openPendingChoice"
       >
-        <template #terminal-resolution>
-          <GameConclusionPanel v-if="isFinished" :state="displayState" :team-label="conclusionTeamLabel" :player-label="player => displayNames[player] ?? player" :animate="mode === 'live'">
-            <template v-if="mode === 'live'" #actions>
-              <button class="primary-button" type="button">{{ competition ? '返回賽事' : anchorPlayer ? '返回房間' : '離開觀戰' }} <span aria-hidden="true">→</span></button>
-            </template>
-          </GameConclusionPanel>
+        <template v-if="mode === 'live'" #result-actions>
+          <button class="primary-button" type="button">{{ competition ? '返回賽事' : anchorPlayer ? '返回房間' : '離開觀戰' }} <span aria-hidden="true">→</span></button>
         </template>
         <template #turn-controls>
           <div class="story-turn-controls battle-turn-controls">
@@ -126,7 +122,6 @@ import ThemeSelector from '~/components/ThemeSelector.vue'
 import AnchoredSurface from '~/components/AnchoredSurface.vue'
 import BattleRecordTimeline from '~/components/BattleRecordTimeline.vue'
 import BattlefieldBoard from '~/components/BattlefieldBoard.vue'
-import GameConclusionPanel from '~/components/GameConclusionPanel.vue'
 import ModalShell from '~/components/ModalShell.vue'
 import { presentPendingChoice } from '~/lib/pending-choice-presentation'
 import type { CardInstanceId, PlayerId, PublicGameState } from '~/types/fewfc'
@@ -172,11 +167,6 @@ const currentStoryRound = {
 const displayState = ref(props.state)
 const isFinished = computed(() => displayState.value.status === 'Finished')
 const storyCurrentTurnNumber = computed(() => isFinished.value ? null : displayState.value.turnNumber)
-function conclusionTeamLabel(team: string) {
-  const perspective = props.anchorPlayer ?? displayState.value.turnOrder[0]
-  const ownTeam = displayState.value.players.find(player => player.id === perspective)?.team
-  return props.anchorPlayer ? (team === ownTeam ? '我方' : '對方') : (team === ownTeam ? '先手方' : '後手方')
-}
 const storyRecordGroups = computed(() => [
   ...storyRounds.map((round, index) => ({
     id: `turn-${index + 1}`,

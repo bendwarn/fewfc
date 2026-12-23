@@ -1,10 +1,12 @@
 import type { GameRoomResponse } from '../../shared/game-room'
 import type { PlayableAction, PublicCard, SecretStrategyOption } from '~/types/fewfc'
 import { createExampleGameState, createFourPlayerGameState, exampleCards } from './components'
+import { createConclusionState } from './conclusion'
 
 export type RoomPageScenario = 'actions' | 'discard' | 'initial-pouch' | 'chain' | 'card-choice' | 'pouch-ability'
   | 'full-waiting' | 'guest-waiting' | 'observer-waiting'
-  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer' | 'mobile-battle' | 'mobile-battle-status'
+  | 'waiting-choice' | 'timed-waiting' | 'timed-preparation' | 'timed-playing' | 'named-computer'
+  | 'mobile-battle' | 'mobile-battle-status' | 'mobile-battle-finished'
 
 const formation: PlayableAction = {
   type: 'performFormation', commandRole: 'action', id: 'confluence:imprisoning-array', name: '禁錮法陣', category: 'Spell',
@@ -15,7 +17,7 @@ const formation: PlayableAction = {
 }
 
 export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
-  const mobileBattle = scenario === 'mobile-battle' || scenario === 'mobile-battle-status'
+  const mobileBattle = scenario.startsWith('mobile-battle')
   const hasNamedComputers = scenario === 'named-computer' || mobileBattle
   const fullRoom = scenario === 'full-waiting' || scenario === 'guest-waiting' || scenario === 'observer-waiting'
   const state = hasNamedComputers || fullRoom ? createFourPlayerGameState() : createExampleGameState()
@@ -95,7 +97,7 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     state.environment = null
     state.hp = [{ team: 'sun', hp: 226 }, { team: 'moon', hp: 244 }]
     state.initialHp = state.hp.map(({ team }) => ({ team, hp: 250 }))
-    if (scenario === 'mobile-battle-status') {
+    if (scenario === 'mobile-battle-status' || scenario === 'mobile-battle-finished') {
       state.teamStars = [{ team: 'sun', star: 'Wood' }, { team: 'moon', star: 'Metal' }]
       state.spirits = [
         { player: 'alice', spirit: 'Water', power: 4 },
@@ -124,6 +126,15 @@ export function createRoomPageFixture(scenario: RoomPageScenario = 'actions') {
     }
     playableActions.push({ type: 'retrievePreviousTurnDiscard', commandRole: 'activeEffect', detail: null })
     response.battleRecord.turns = [{ turnNumber: 6, title: '第 6 回合', entries: [{ id: 'action', title: '作出選擇', summary: '木 1 移動到新的區域。' }] }]
+    if (scenario === 'mobile-battle-finished') {
+      response.metadata.status = 'Finished'
+      state.status = 'Finished'
+      state.hp[1]!.hp = 0
+      state.gameConclusion = { outcome: { type: 'winner', team: 'sun' }, causes: [{ type: 'teamHpDepleted', teams: ['moon'] }] }
+      state.terminalResolution = createConclusionState('victory', true).terminalResolution
+      response.playableActions = []
+      response.battleRecord.turns[0]!.entries.push({ id: 'end', title: '戰局結束', summary: '對方的生命值歸零。' })
+    }
   }
   if (fullRoom) {
     response.metadata.capacity = 4

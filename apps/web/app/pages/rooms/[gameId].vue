@@ -38,7 +38,7 @@
         <span v-else>所有玩家已完成選擇，伺服器正在洗牌與發牌。</span>
       </div>
       <div
-        v-if="state.pendingChoice && !pouchChoiceKind
+        v-if="state.pendingChoice && !pouchChoiceKind && state.pendingChoice.reason.type !== 'turnDrawDiscard'
           && (state.pendingChoice.visibility === 'hidden' || viewer !== state.pendingChoice.player)"
         class="room-waiting-status"
         role="status"
@@ -98,37 +98,24 @@
           :computer-players="onlineMetadata?.computerPlayers"
           :computer-player-names="onlineMetadata?.computerPlayerNames"
           :reconnecting-player="game.connectionState.value === 'reconnecting' ? ownPlayer : null"
-          :show-turn-controls="!gameFinished && viewer === state.currentPlayer"
+          :show-turn-controls="viewer === state.currentPlayer"
           @select-card="game.toggleCardSelection"
           @respond-to-choice="openPendingChoiceFromDetails"
           @detail-state-change="detailsOpen = $event"
         >
-          <template #terminal-resolution>
-            <GameConclusionPanel
-              v-if="gameFinished"
-              :state="state"
-              :team-label="teamLabel"
-              :player-label="playerLabel"
-              animate
-            >
-              <template #actions>
-                <NuxtLink v-if="competitionReturnPath" class="primary-button" :to="competitionReturnPath">
-                  返回賽事 <span>→</span>
-                </NuxtLink>
-                <button v-else-if="ordinaryRoomMode && currentMember" class="primary-button" type="button" :disabled="game.isLoading.value" @click="restartGame">
-                  返回房間 <span>→</span>
-                </button>
-                <button v-else-if="ordinaryRoomMode" class="primary-button" type="button" :disabled="game.isLoading.value" @click="leaveWaitingRoom">
-                  離開觀戰
-                </button>
-              </template>
-            </GameConclusionPanel>
+          <template #result-actions>
+            <NuxtLink v-if="competitionReturnPath" class="primary-button" :to="competitionReturnPath">
+              返回賽事 <span>→</span>
+            </NuxtLink>
+            <button v-else-if="ordinaryRoomMode && currentMember" class="primary-button" type="button" :disabled="game.isLoading.value" @click="restartGame">
+              返回房間 <span>→</span>
+            </button>
+            <button v-else-if="ordinaryRoomMode" class="primary-button" type="button" :disabled="game.isLoading.value" @click="leaveWaitingRoom">
+              離開觀戰
+            </button>
           </template>
           <template #turn-controls>
-              <div
-                v-if="!gameFinished && viewer === state.currentPlayer"
-                class="turn-controls battle-turn-controls"
-              >
+              <div class="turn-controls battle-turn-controls">
                 <p v-if="game.isLoading.value" class="action-processing">處理中</p>
                 <p v-else-if="game.errorMessage.value" class="action-error" role="alert">
                   {{ game.errorMessage.value }}
@@ -1551,6 +1538,11 @@ const competitionReturnPath = computed(() => competitionRoomMode.value.kind === 
   ? `/competitions/${encodeURIComponent(competitionRoomMode.value.context.competitionId)}`
   : null)
 const roomWaiting = computed(() => onlineMetadata.value?.status === 'Waiting')
+watchEffect(() => {
+  const room = onlineMetadata.value
+  notifications.battlefieldGameId.value = routeReady.value && !roomRouteError.value
+    && (room?.status === 'Active' || room?.status === 'Finished') ? room.gameId : ''
+})
 const gameFinished = computed(() => state.value.status === 'Finished')
 watch(gameFinished, finished => {
   if (finished && state.value.gameConclusion?.causes.some(cause => cause.type === 'roomTimeExpired')) {
@@ -2152,6 +2144,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  notifications.battlefieldGameId.value = ''
   window.removeEventListener('click', handlePageClick)
   window.removeEventListener('keydown', handlePageKeydown)
   roomLoadRevision += 1
@@ -2159,16 +2152,11 @@ onBeforeUnmount(() => {
   game.clearRoom()
 })
 
-watch(
-  () => notifications.visibleNotifications.value,
-  (items) => {
-    const removal = items.find(notification => notification.gameId === roomCode.value && (notification.kind === 'removed' || notification.kind === 'dissolved'))
-    if (!removal) return
-    game.clearRoom()
-    void router.replace('/rooms')
-  },
-  { deep: true },
-)
+watch(notifications.roomExit, removal => {
+  if (!removal || removal.gameId !== roomCode.value) return
+  game.clearRoom()
+  void router.replace('/rooms')
+})
 
 watch(
   () => onlineMetadata.value?.status,

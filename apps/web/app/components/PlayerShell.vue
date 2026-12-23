@@ -26,23 +26,16 @@
             </svg>
             <span v-if="retainedNotifications.length" aria-hidden="true">{{ retainedNotifications.length }}</span>
           </button>
-          <section v-if="notificationsOpen" id="player-notification-list" class="notification-panel" aria-label="房間通知">
-            <h2>房間通知</h2>
-            <ul v-if="transientPrompts.length || retainedNotifications.length">
-              <li v-for="prompt in transientPrompts" :key="prompt.id">
-                <p role="status">{{ prompt.message }}</p>
-              </li>
-              <li v-for="item in retainedNotifications" :key="item.id">
-                <button type="button" :disabled="item.gameId === currentGameId" @click="enterRoom(item.gameId)">
-                  <strong>{{ item.message }}</strong>
-                  <time :datetime="item.createdAt">{{ notificationTime.format(new Date(item.createdAt)) }}</time>
-                  <span v-if="item.gameId === currentGameId">目前房間</span>
-                  <span v-else>進入房間 <span aria-hidden="true">→</span></span>
-                </button>
-              </li>
-            </ul>
-            <p v-else>目前沒有通知</p>
-          </section>
+          <PlayerNotificationPanel
+            v-if="notificationsOpen"
+            id="player-notification-list"
+            :items="notificationItems"
+            :current-game-id="currentGameId"
+            :browser-permission="browserPermission"
+            @enter="enterRoom"
+            @clear="clearNotifications"
+            @request-permission="emit('requestBrowserPermission')"
+          />
         </div>
         <div ref="profileMenuContainer" class="profile-menu-container" @keydown.esc.stop.prevent="closeProfile">
           <button ref="profileTrigger" class="profile-button" type="button" :aria-label="`${displayName}的玩家選單`" :aria-expanded="profileOpen" aria-controls="player-profile-menu" @click="profileOpen = !profileOpen">
@@ -64,7 +57,7 @@
 
     <aside v-if="notifications.length && !notificationsOpen" class="notification-stack" aria-label="玩家通知">
       <article v-for="notification in notifications" :key="notification.id" class="notification-item">
-        <button v-if="!isTransientPlayerNotification(notification)" class="notification-main" type="button" @click="emit('openNotification', notification.gameId)">
+        <button v-if="!isTransientPlayerNotification(notification) && notification.gameId !== currentGameId" class="notification-main" type="button" @click="emit('openNotification', notification.gameId)">
           <strong>{{ notification.message }}</strong>
           <span>進入房間</span>
         </button>
@@ -81,8 +74,10 @@
 import { computed, nextTick, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { PlayerNotification } from '#shared/game-room'
+import type { BrowserNotificationState } from '~/composables/useBrowserNotifications'
 import { isTransientPlayerNotification } from '~/lib/player-notifications'
 import BattleHeader from './BattleHeader.vue'
+import PlayerNotificationPanel from './PlayerNotificationPanel.vue'
 import ThemeSelector from './ThemeSelector.vue'
 
 const props = withDefaults(defineProps<{
@@ -91,15 +86,24 @@ const props = withDefaults(defineProps<{
   notifications: readonly PlayerNotification[]
   retainedNotifications?: readonly PlayerNotification[]
   currentGameId?: string
+  browserPermission?: BrowserNotificationState
 }>(), { retainedNotifications: () => [] })
-const emit = defineEmits<{ home: []; navigate: [path: string]; logout: []; openNotification: [gameId: string]; dismiss: [id: string] }>()
+const emit = defineEmits<{
+  home: []
+  navigate: [path: string]
+  logout: []
+  openNotification: [gameId: string]
+  dismiss: [id: string]
+  clearNotifications: [ids: string[]]
+  requestBrowserPermission: []
+}>()
 const notificationsOpen = ref(false)
 const notificationContainer = ref<HTMLElement | null>(null)
 const notificationTrigger = ref<HTMLButtonElement | null>(null)
-const transientPrompts = computed(() => props.notifications.filter(isTransientPlayerNotification))
-const notificationTime = new Intl.DateTimeFormat('zh-TW', {
-  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-})
+const notificationItems = computed(() => [
+  ...props.notifications.filter(isTransientPlayerNotification),
+  ...props.retainedNotifications,
+])
 const profileOpen = ref(false)
 const profileMenuContainer = ref<HTMLElement | null>(null)
 const profileTrigger = ref<HTMLButtonElement | null>(null)
@@ -117,6 +121,10 @@ function closeNotifications() {
 function enterRoom(gameId: string) {
   closeNotifications()
   emit('openNotification', gameId)
+}
+function clearNotifications(ids: string[]) {
+  emit('clearNotifications', ids)
+  if (ids.length === notificationItems.value.length) notificationTrigger.value?.focus()
 }
 useEventListener(['click', 'focusin'], (event) => {
   if (!(event.target instanceof Node)) return

@@ -50,6 +50,7 @@ export const TimedPreparation = meta.story({ render: room('timed-preparation') }
 export const TimedPlaying = meta.story({ render: room('timed-playing') })
 export const MobileBattle = meta.story({ render: room('mobile-battle'), tags: ['story-only-visuals'] })
 export const MobileBattleStatus = meta.story({ render: room('mobile-battle-status'), tags: ['story-only-visuals'] })
+export const MobileBattleFinished = meta.story({ render: room('mobile-battle-finished'), tags: ['story-only-visuals'] })
 export const NamedComputer = meta.story({ render: room('named-computer') })
 
 export const ActionQueryStates = meta.story({

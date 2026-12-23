@@ -27,14 +27,6 @@
                   {{ replayPlayerLabel(replayFrame.state.pendingChoice.player) }} 的選擇：{{ replayFrame.state.pendingChoice.choice.cards.map(card => card.label).join('、') }}
                 </p>
               </template>
-              <template #terminal-resolution>
-                <GameConclusionPanel
-                  v-if="replayFrame.state.status === 'Finished'"
-                  :state="replayFrame.state"
-                  :team-label="replayTeamLabel"
-                  :player-label="replayPlayerLabel"
-                />
-              </template>
             </BattlefieldBoard>
             <button
               ref="eventSheetTrigger"
@@ -79,7 +71,6 @@ import type {
   PlayerId,
   BattleRecord,
   PublicGameState,
-  TeamId,
 } from '~/types/fewfc'
 import { battleRecordContentRevision, scrollBattleRecordToLatest } from '~/lib/battle-record-scroll'
 import { battleRecordCurrentTurnNumber } from '~/lib/battle-record-timeline'
@@ -182,15 +173,6 @@ async function copyReplayLink(replayId: string) {
 
 function replayPlayerLabel(player: PlayerId): string {
   return replayFrame.value?.players.find(entry => entry.player === player)?.displayName ?? player
-}
-
-function replayTeamLabel(team: TeamId): string {
-  const perspective = replayPerspective.value || replayFrame.value?.firstPlayer
-  const perspectiveTeam = replayFrame.value?.state.players.find(
-    (player) => player.id === perspective,
-  )?.team
-  if (!perspectiveTeam) return '隊伍'
-  return team === perspectiveTeam ? '我方' : '對方'
 }
 
 onMounted(() => {

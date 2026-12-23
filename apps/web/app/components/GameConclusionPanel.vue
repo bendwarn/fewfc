@@ -119,6 +119,9 @@ const terminalHiddenCount = computed(() => {
   :slotted(.primary-button) { flex: 1 1 auto; gap: 10px; padding-inline: 12px; font-size: 12px; }
 }
 /* 依中央區實際高度縮短留白，頁首與戰局紀錄佔用空間時仍完整顯示結算。 */
+@container conclusion (max-height: 292px) {
+  .result-panel { gap: 12px; padding-block: 14px; }
+}
 @container conclusion (max-height: 260px) {
   .result-panel { gap: 8px; padding: 10px 16px; border-radius: 20px; }
   .result-heading { gap: 4px; }
@@ -129,6 +132,20 @@ const terminalHiddenCount = computed(() => {
   .result-summary small, .result-summary p { font-size: 11px; }
   .result-summary strong { font-size: 14px; }
   .formation-cards :deep(.playing-card) { width: 32px; }
+}
+@container conclusion (max-height: 196px) {
+  .result-panel { gap: 5px; padding: 6px 10px; border-radius: 16px; }
+  .result-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 10px; }
+  .result-panel h2 { font-size: 20px; }
+  .result-summary { padding-top: 5px; }
+  .result-actions { padding-top: 0; }
+}
+/* 共用棄牌區佔用上方空間時，返回按鈕改放在結算文字旁。 */
+@container conclusion (max-height: 152px) {
+  .result-actions { grid-area: 1 / 2 / 3 / 3; align-self: center; }
+  :slotted(.primary-button) { min-width: 0; gap: 3px; padding-inline: 6px; }
+  .result-summary { gap: 5px; }
+  .formation-cards :deep(.playing-card) { width: 26px; }
 }
 @media (prefers-reduced-motion: reduce) { .result-enter, .result-enter h2 { animation: none; } }
 </style>

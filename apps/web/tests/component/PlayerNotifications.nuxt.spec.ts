@@ -58,10 +58,26 @@ function installWebSocket(sockets: FakeWebSocket[]) {
   })
 }
 
-async function mountNotifications() {
+function installBrowserNotifications(permission: NotificationPermission = 'granted') {
+  const shown: BrowserNotice[] = []
+  class BrowserNotice {
+    static permission = permission
+    static requestPermission = vi.fn(async () => BrowserNotice.permission = 'granted')
+    onclick?: (event: Event) => void
+    close = vi.fn()
+    constructor(readonly title: string, readonly options: NotificationOptions) {
+      shown.push(this)
+    }
+  }
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('Notification', BrowserNotice)
+  return { shown, BrowserNotice }
+}
+
+async function mountNotifications(openRoom?: (gameId: string) => void) {
   const component = defineComponent({
     setup() {
-      return { playerNotifications: usePlayerNotifications() }
+      return { playerNotifications: usePlayerNotifications(openRoom) }
     },
     render: () => h('div'),
   })
@@ -79,6 +95,155 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.localStorage.clear()
+})
+
+it('asks only on request, opens the correct room on click and never replays or routes a removal', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  const { shown, BrowserNotice } = installBrowserNotifications('default')
+  const openRoom = vi.fn()
+  const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+  const { wrapper, notifications } = await mountNotifications(openRoom)
+  notifications.setUserId('player-a')
+  notifications.connect()
+  sockets[0]!.receive(notification('1', 'room-a'))
+  expect(BrowserNotice.requestPermission).not.toHaveBeenCalled()
+  expect(shown).toHaveLength(0)
+  await notifications.requestBrowserPermission()
+  expect(notifications.browserPermission.value).toBe('granted')
+  expect(shown).toHaveLength(0)
+  const next = notification('2', 'room-b')
+  sockets[0]!.receive(next)
+  sockets[0]!.receive(next)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]!.options.body).toBe(next.message)
+  shown[0]!.onclick?.(new Event('click'))
+  expect(focus).toHaveBeenCalled()
+  expect(openRoom).toHaveBeenCalledWith('room-b')
+  expect(shown[0]!.close).toHaveBeenCalledOnce()
+  sockets[0]!.receive(notification('3', 'room-a', 'removed'))
+  shown[1]!.onclick?.(new Event('click'))
+  expect(openRoom).toHaveBeenCalledOnce()
+  expect(notifications.roomExit.value?.gameId).toBe('room-a')
+  await wrapper.unmount()
+})
+
+it('silences only the focused battlefield, including its badge, and clears notices on returning to it', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  const { shown } = installBrowserNotifications()
+  const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const { wrapper, notifications } = await mountNotifications()
+  notifications.setUserId('player-a')
+  notifications.connect()
+  notifications.battlefieldGameId.value = 'room-a'
+  sockets[0]!.receive(notification('1', 'room-a'))
+  expect(notifications.notifications.value).toEqual([])
+  expect(notifications.visibleNotifications.value).toEqual([])
+  expect(shown).toHaveLength(0)
+
+  sockets[0]!.receive(notification('2', 'room-b'))
+  focused.mockReturnValue(false)
+  window.dispatchEvent(new Event('blur'))
+  sockets[0]!.receive(notification('3', 'room-a'))
+  expect(shown).toHaveLength(2)
+  focused.mockReturnValue(true)
+  window.dispatchEvent(new Event('focus'))
+  expect(shown[1]!.close).toHaveBeenCalledOnce()
+  expect(notifications.notifications.value.map(item => item.id)).toEqual(['2'])
+  visibility.mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  sockets[0]!.receive(notification('4', 'room-a'))
+  expect(shown).toHaveLength(3)
+  notifications.setUserId('player-b')
+  expect(shown[2]!.close).toHaveBeenCalledOnce()
+  await wrapper.unmount()
+})
+
+it('keeps in-app notices usable when browser notifications are blocked', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  const { shown, BrowserNotice } = installBrowserNotifications('denied')
+  const { wrapper, notifications } = await mountNotifications()
+  notifications.setUserId('player-a')
+  notifications.connect()
+  await notifications.requestBrowserPermission()
+  sockets[0]!.receive(notification('1', 'room-a'))
+  expect(BrowserNotice.requestPermission).not.toHaveBeenCalled()
+  expect(shown).toHaveLength(0)
+  expect(notifications.notifications.value.map(item => item.id)).toEqual(['1'])
+  expect(notifications.visibleNotifications.value.map(item => item.id)).toEqual(['1'])
+  await wrapper.unmount()
+})
+
+it('keeps a seat promotion in all three views when a room update follows it', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  const { shown } = installBrowserNotifications()
+  const { wrapper, notifications } = await mountNotifications()
+  notifications.setUserId('player-a')
+  notifications.connect()
+  sockets[0]!.receive(notification('1', 'room-a', 'seatPromoted'))
+  sockets[0]!.receive(notification('2', 'room-a', 'roomChanged'))
+  expect(notifications.notifications.value.map(item => item.id)).toEqual(['1'])
+  expect(notifications.visibleNotifications.value.map(item => item.id)).toEqual(['1'])
+  expect(shown).toHaveLength(1)
+  expect(shown[0]!.close).not.toHaveBeenCalled()
+  await wrapper.unmount()
+})
+
+it('uses a worker when direct notifications are unsupported and cancels delivery if cleared while registering', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('Notification', class {
+    static permission = 'granted'
+    constructor() { throw new TypeError('Use showNotification') }
+  })
+  const showNotification = vi.fn()
+  const close = vi.fn()
+  const getNotifications = vi.fn(async () => [{ data: { id: '2' }, close }])
+  const worker = { register: vi.fn(), ready: Promise.resolve({ showNotification, getNotifications }) }
+  vi.stubGlobal('navigator', { serviceWorker: worker })
+  const { wrapper, notifications } = await mountNotifications()
+  notifications.setUserId('player-a')
+  notifications.connect()
+  sockets[0]!.receive(notification('1', 'room-a'))
+  notifications.clearNotifications(['1'])
+  sockets[0]!.receive(notification('2', 'room-b'))
+  await vi.waitFor(() => expect(showNotification).toHaveBeenCalledOnce())
+  expect(showNotification).toHaveBeenCalledWith('五行戰鬥牌', expect.objectContaining({ data: { id: '2', gameId: 'room-b' } }))
+  notifications.dismissRoom('room-b')
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+  await wrapper.unmount()
+})
+
+it('can clear one or all displayed IDs without clearing a later same-room replacement or reviving prompts', async () => {
+  const sockets: FakeWebSocket[] = []
+  installWebSocket(sockets)
+  const { shown } = installBrowserNotifications()
+  const { wrapper, notifications } = await mountNotifications()
+  notifications.setUserId('player-a')
+  notifications.connect()
+  sockets[0]!.receive(notification('1', 'room-a'))
+  sockets[0]!.receive(notification('2', 'room-b'))
+  sockets[0]!.receive(notification('3', 'room-c', 'dissolved'))
+  notifications.clearNotifications(['1'])
+  expect(shown[0]!.close).toHaveBeenCalledOnce()
+  expect(notifications.visibleNotifications.value.map(item => item.id)).toEqual(['3', '2'])
+  expect(notifications.notifications.value.map(item => item.id)).toEqual(['2'])
+
+  const key = playerNotificationStorageKey('player-a')
+  window.localStorage.setItem(key, serializePlayerNotifications([notification('4', 'room-b')]))
+  notifications.clearNotifications(['2', '3'])
+  expect(notifications.visibleNotifications.value).toEqual([])
+  expect(restorePlayerNotifications(window.localStorage.getItem(key)).map(item => item.id)).toEqual(['4'])
+  notifications.clearNotifications(['4'])
+  sockets[0]!.receive(notification('1', 'room-a'))
+  expect(notifications.notifications.value).toEqual([])
+  expect(shown).toHaveLength(3)
+  await wrapper.unmount()
 })
 
 it('keeps new room dots in memory when localStorage accepts reads but rejects writes', async () => {

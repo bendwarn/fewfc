@@ -2,7 +2,6 @@ import preview from '../../.storybook/preview'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { ref } from 'vue'
 import BattlefieldBoard from '~/components/BattlefieldBoard.vue'
-import GameConclusionPanel from '~/components/GameConclusionPanel.vue'
 import { createExampleGameState, createFourPlayerGameState, exampleCards } from '../fixtures/components'
 
 const displayNames = { alice: '小明', bob: '小華', carol: '小美', dave: '小安' }
@@ -428,20 +427,13 @@ export const PersonalDeckDiscardSummary = meta.story({
 })
 
 export const TerminalFormation = meta.story({
-  args: { state: terminalState, mode: 'replay' },
+  args: { state: terminalState, mode: 'live' },
   render: args => ({
-    components: { BattlefieldBoard, GameConclusionPanel },
-    setup: () => ({
-      args,
-      teamLabel: (team: string) => team === winningTeam ? '我方' : '對方',
-      playerLabel: (player: string) => player === 'alice' ? '小明' : player,
-    }),
+    components: { BattlefieldBoard },
+    setup: () => ({ args }),
     template: `<div style="width: 100%; height: 100vh; min-height: 560px;">
       <BattlefieldBoard v-bind="args">
-        <template #terminal-resolution>
-          <GameConclusionPanel :state="args.state" :team-label="teamLabel" :player-label="playerLabel">
-            <template #actions><button class="primary-button" type="button">返回房間</button></template>
-          </GameConclusionPanel>
+        <template #result-actions><button class="primary-button" type="button">返回房間</button></template>
         </template>
       </BattlefieldBoard>
     </div>`,

@@ -42,7 +42,7 @@
 
     <div class="team-hp-strip" role="group" aria-label="隊伍生命值">
       <div v-for="entry in teamHpEntries" :key="entry.team" class="team-hp-card battle-glass">
-        <span class="team-hp-label">{{ entry.label }}</span>
+        <span class="team-hp-label" :class="teamSide(entry.team)">{{ entry.label }}</span>
         <strong class="team-hp-value">
           {{ entry.hp }}<small> / {{ entry.initialHp }}</small>
         </strong>
@@ -108,7 +108,7 @@
 
         <div class="player-statuses">
           <span v-if="isActing(seat.player)" class="turn-status">回合中</span>
-          <span v-if="decisionPlayer === seat.player" class="response-status">需要回應</span>
+          <span v-if="responseBadgePlayer === seat.player" class="response-status">需要回應</span>
           <span v-if="reconnectingPlayer === seat.player" class="reconnecting-label">重新連線中</span>
           <span v-for="counter in counterEffectsFor(seat.player)" :key="`${seat.player}-${counter.effectId}`" class="counter-badge">反制 · {{ counter.effectName }}</span>
           <span v-if="shieldFor(seat.player) > 0" class="shield-badge">防護罩 · {{ shieldFor(seat.player) }}</span>
@@ -199,7 +199,7 @@
           </span>
           <span class="seat-meta" :id="`${seatDescriptionId}-${seat.position}-${seat.compactColumn}`">
             <span class="sr-only">{{ playerConnected(seat.player) ? '已連線' : '已斷線' }}</span>
-            <b v-if="seat.player !== anchorPlayer" :class="{ ally: perspectiveTeam === teamForPlayer(seat.player) }">{{ teamLabel(seat.player) }}</b>
+            <b v-if="seat.player !== anchorPlayer" :class="teamSide(teamForPlayer(seat.player))">{{ teamLabel(seat.player) }}</b>
             <span class="seat-facts">
               <span class="seat-profession">{{ professionFor(seat.player)?.name ?? '尚未轉職' }}</span>
               <span v-if="seatNotices[seat.player]" class="seat-notice">{{ seatNotices[seat.player] }}</span>
@@ -256,12 +256,18 @@
             @toggle="openDiscardDetail(null, $event)"
           />
         </div>
-        <div class="formation-field" :class="{ 'is-terminal': state.status === 'Finished' }">
-          <template v-if="state.status === 'Finished'">
-            <div class="terminal-resolution">
-              <slot name="terminal-resolution" />
-            </div>
-          </template>
+        <div class="formation-field" :class="{ 'terminal-resolution': isFinished }">
+          <GameConclusionPanel
+            v-if="isFinished"
+            :state="state"
+            :team-label="resultTeamLabel"
+            :player-label="playerLabel"
+            :animate="mode === 'live'"
+          >
+            <template v-if="$slots['result-actions']" #actions>
+              <slot name="result-actions" />
+            </template>
+          </GameConclusionPanel>
           <template v-else>
             <div class="formation-field-heading">
               <span class="formation-field-label">戰場・陣法區</span>
@@ -290,8 +296,8 @@
               @click="finishCardFlights"
             >略過動畫</button>
           </template>
-          </div>
         </div>
+      </div>
       <div v-if="!isFinished" class="action-dock-slot" :class="{ 'controls-hidden': !showTurnControls }">
         <Transition name="action-dock" appear>
           <div v-if="showTurnControls" class="action-dock"><slot name="turn-controls" /></div>
@@ -427,6 +433,7 @@ import BattlefieldDetailLayer from './BattlefieldDetailLayer.vue'
 import CardChoiceMatrix from './CardChoiceMatrix.vue'
 import DiscardPileControl from './DiscardPileControl.vue'
 import GameCard from './GameCard.vue'
+import GameConclusionPanel from './GameConclusionPanel.vue'
 import { presentTotem } from '~/lib/totem-presentation'
 import { pendingDrawStatus, presentPendingChoice } from '~/lib/pending-choice-presentation'
 import type { BattleRecordEntry, CardInstanceId, Element, PlayerId, PublicCard, PublicCardRefs, PublicGameState, SpiritKind, TeamId } from '~/types/fewfc'
@@ -518,10 +525,16 @@ const seats = computed(() => {
   })
 })
 const isFinished = computed(() => props.state.status === 'Finished')
-const portraitPhone = useMediaQuery('(max-width: 600px) and (orientation: portrait)')
-const portraitTable = computed(() => portraitPhone.value && props.mode === 'live' && !isFinished.value)
+const portraitTable = useMediaQuery('(max-width: 600px) and (orientation: portrait)')
 const seatDescriptionId = useId()
 const decisionPlayer = computed(() => isFinished.value ? null : props.state.pendingChoice?.player ?? null)
+// 等待棄牌只用回合欄提示，避免額外的提示列或座位標籤擠動戰場。
+const waitingDiscardPlayer = computed(() => {
+  const choice = props.state.pendingChoice
+  if (props.mode !== 'live' || choice?.reason.type !== 'turnDrawDiscard') return null
+  return choice.visibility === 'hidden' || choice.player !== props.anchorPlayer ? decisionPlayer.value : null
+})
+const responseBadgePlayer = computed(() => waitingDiscardPlayer.value ? null : decisionPlayer.value)
 function isSeatExpanded(player: PlayerId, position: SeatPosition) {
   return position === 'bottom' || seats.value.length === 2 || (!portraitTable.value && player === props.state.currentPlayer)
 }
@@ -566,6 +579,7 @@ const turnHeadline = computed(() => {
   if (isFinished.value) return '戰局結束'
   if (props.mode === 'replay') return `回放・${playerLabel(props.state.currentPlayer)}行動`
   if (props.state.pendingRandomness) return '伺服器正在洗牌'
+  if (waitingDiscardPlayer.value) return `等待 ${seatName(waitingDiscardPlayer.value)}`
   if (decisionPlayer.value) {
     return props.anchorPlayer === decisionPlayer.value
       ? '需要你選擇'
@@ -580,6 +594,7 @@ const turnHeadline = computed(() => {
     : `${seatName(props.state.currentPlayer)}的回合`
 })
 const phaseHeadline = computed(() => {
+  if (waitingDiscardPlayer.value) return '棄牌'
   if (props.state.pendingChoice) return pendingChoiceHeadline.value
   if (props.state.pendingRandomness) return `第 ${props.state.pendingRandomness.cardCount} 張牌正在洗牌`
   if (props.state.status === 'Preparing') return '對局準備'
@@ -616,7 +631,7 @@ const battleStatus = computed<BattleStatus>(() => {
   const hp = teamHpEntries.value
   const latestEvent = props.latestEvent
   if (isFinished.value) {
-    const result = gameResultText(state, team => hp.find(entry => entry.team === team)?.label ?? '隊伍')
+    const result = gameResultText(state, resultTeamLabel)
     return { turn: result, task: '', hp, latestEvent }
   }
   if (state.status === 'Preparing') {
@@ -628,6 +643,7 @@ const battleStatus = computed<BattleStatus>(() => {
   const myTurn = props.mode === 'live' && state.currentPlayer && state.currentPlayer === props.anchorPlayer
   let task = ''
   if (pendingResponseLabel.value) task = `需要你回應，${pendingResponseLabel.value}`
+  else if (waitingDiscardPlayer.value) task = `等待 ${playerLabel(waitingDiscardPlayer.value)} 棄牌`
   else if (myTurn && !state.pendingChoice && !state.pendingRandomness) task = '輪到你行動'
   const choiceId = state.pendingChoice?.visibility === 'visible' ? state.pendingChoice.choiceId : undefined
   return { turn, task, hp, latestEvent, choiceId }
@@ -636,7 +652,7 @@ const battleContext = computed(() => {
   const { turn, hp } = battleStatus.value
   return [turn, environmentLabel(props.state.environment), ...hp.map(entry => `${entry.label}生命值 ${entry.hp}`)].join('。')
 })
-// 等候提示在房間頁已有自己的即時播報，只在可隨時查閱的摘要補上。
+// 其餘由房間頁播報的等候提示只補進摘要，避免重複播報。
 const battleSummary = computed(() => {
   const context = battleContext.value
   const { task } = battleStatus.value
@@ -916,8 +932,8 @@ function cardsFor(player: PlayerId): CardToken[] {
   const cards = props.state.hands.find(hand => hand.player === player)?.cards
   return cardTokensForRefs(cards, `hand-${player}`).map(token => ({
     ...token,
-    selectable: !token.hidden && props.mode === 'live' && props.selectablePlayer === player,
-    selected: props.selectedCardIds.includes(token.cardId),
+    selectable: !isFinished.value && !token.hidden && props.mode === 'live' && props.selectablePlayer === player,
+    selected: !isFinished.value && props.selectedCardIds.includes(token.cardId),
   }))
 }
 function visibleHandCards(player: PlayerId) { return cardsFor(player).flatMap(token => token.card ? [token.card] : []) }
@@ -937,6 +953,17 @@ function playerLabel(player: PlayerId | null): string {
 }
 function playerInitial(player: PlayerId) { return playerLabel(player).trim().charAt(0).toUpperCase() || '玩' }
 function teamForPlayer(player: PlayerId): TeamId { return props.state.players.find(candidate => candidate.id === player)?.team ?? '' }
+function teamSide(team: TeamId) {
+  if (!perspectiveTeam.value || !team) return
+  return team === perspectiveTeam.value ? 'ally' : 'opponent'
+}
+function resultTeamLabel(team: TeamId) {
+  const entry = teamHpEntries.value.find(entry => entry.team === team)
+  if (!entry) return '隊伍'
+  const first = props.state.turnOrder[0]
+  if (perspectiveTeam.value || !first) return entry.label
+  return teamForPlayer(first) === team ? '先手方' : '後手方'
+}
 function teamHp(team: TeamId) { return props.state.hp.find(entry => entry.team === team)?.hp ?? 0 }
 function teamLabel(player: PlayerId) {
   const team = teamForPlayer(player)
@@ -995,7 +1022,7 @@ function seatName(player: PlayerId) {
 const seatNotices = computed(() => Object.fromEntries(seats.value.map(({ player }) => [player, seatNotice(player)])))
 function seatNotice(player: PlayerId) {
   if (props.reconnectingPlayer === player) return '重連中'
-  if (decisionPlayer.value === player) return '待回應'
+  if (responseBadgePlayer.value === player) return '待回應'
   const shield = shieldFor(player)
   if (shield > 0) return `盾 ${shield}`
   const count = persistentEffectsFor(player).length + counterEffectsFor(player).length
@@ -1057,6 +1084,8 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .team-star, .player-spirit { font-size: 12px; font-weight: 600; line-height: 14px; color: var(--app-accent-strong); }
 .player-identity .player-spirit { flex-basis: 100%; }
 .team-hp-label { @apply whitespace-nowrap font-bold; color: var(--app-text); font-size: 12px; }
+.team-hp-label.ally, .seat-meta .ally { color: var(--app-success); }
+.team-hp-label.opponent, .seat-meta .opponent { color: var(--app-danger); }
 .team-hp-value { @apply whitespace-nowrap; color: var(--app-text); font-size: 15px; font-variant-numeric: tabular-nums; }
 .team-hp-value small { color: var(--stage-text-soft); font-size: 12px; }
 .team-hp-meter { height: 8px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--app-text) 13%, transparent); }
@@ -1170,7 +1199,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .previous-formation p { color: #eeeee3; font-size: 13px; }
 .formation-cards { @apply flex min-h-16 items-end justify-center gap-2 pb-2; }
 .formation-cards :deep(.formation-card) { width: clamp(64px, min(8vw, 16dvh), 124px); }
-.terminal-resolution { @apply grid size-full min-h-20 content-center; }
 .action-dock { @apply relative z-5 size-full min-h-0 min-w-0 overflow-y-auto; overscroll-behavior: contain; transform-origin: top center; }
 .action-dock-enter-active, .action-dock-leave-active { transition: opacity .2s ease, transform .24s cubic-bezier(.2,.75,.25,1); }
 .action-dock-enter-from, .action-dock-leave-to { opacity: 0; transform: translateY(10px) scale(.985); }
@@ -1232,12 +1260,15 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 
 /* 桌機雙人對局共用左右欄線：左側放對手與陣法，右側行動區跨越兩列。 */
 @media (min-width: 901px) {
-  .battlefield:not(.four-player) { grid-template-columns: minmax(0, 1fr) minmax(300px, .96fr); column-gap: 8px; }
-  .battlefield:not(.four-player) :is(.battle-stage-strip, .team-hp-strip) { grid-column: 1 / -1; }
-  .battlefield:not(.four-player) .seat-top { grid-column: 1; }
-  .battlefield:not(.four-player) .center-stack { grid-row: 3 / 5; grid-template-columns: subgrid; grid-template-rows: subgrid; gap: inherit; }
-  .battlefield:not(.four-player) .board-center { grid-column: 1; grid-row: 2; }
-  .battlefield:not(.four-player) .action-dock-slot { grid-column: 2; grid-row: 1 / 3; }
+  .battlefield:not(.four-player, .is-finished) {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, .96fr);
+    column-gap: 8px;
+    :is(.battle-stage-strip, .team-hp-strip) { grid-column: 1 / -1; }
+    .seat-top { grid-column: 1; }
+    .center-stack { grid-row: 3 / 5; grid-template-columns: subgrid; grid-template-rows: subgrid; gap: inherit; }
+    .board-center { grid-column: 1; grid-row: 2; }
+    .action-dock-slot { grid-column: 2; grid-row: 1 / 3; }
+  }
 }
 
 @media (min-width: 901px) and (max-width: 1199px) {
@@ -1341,7 +1372,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .shared-discard-dock { top: 4px; left: -4px; }
   .shared-discard-dock :deep(.discard-pile-label) { display: none; }
   .formation-field { border-radius: 16px; min-height: 0; padding: 4px 6px; }
-  .formation-field.is-terminal { padding-block: 0; }
   .previous-formation { min-height: 46px; }
   .formation-cards { min-height: 30px; }
   .formation-cards :deep(.formation-card) { width: clamp(30px, 9vw, 42px); }
@@ -1350,36 +1380,30 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .center-stack { grid-template-rows: minmax(76px, .55fr) minmax(0, .95fr); gap: 5px; }
   .player-detail-facts { grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 }
-/* 終局使用整個中央區，保留兩隊資訊與牌桌，讓結算成為閱讀焦點。 */
-.battlefield.is-finished { grid-template-rows: 44px 32px clamp(72px, 10dvh, 88px) minmax(0, 1fr) clamp(128px, 20dvh, 160px); gap: 8px; padding: 12px; }
-.battlefield.is-finished .battle-stage-strip { height: 44px; min-height: 44px; }
-.battlefield.is-finished .turn-capsule { padding-block: 7px; }
-.battlefield.is-finished .center-stack { grid-row: 4; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.battlefield.is-finished .board-center { grid-column: 1; grid-row: 1; }
-.battlefield.is-finished .seat-top { grid-column: var(--compact-column); }
-.battlefield.is-finished:not(.four-player) .seat-top { grid-column: 1 / -1; }
-.battlefield.is-finished .formation-field { grid-template-rows: minmax(0, 1fr); align-content: center; padding: 8px 64px; background: none; }
-.battlefield.is-finished .terminal-resolution { container: conclusion / size; min-height: 0; justify-items: center; align-content: safe center; overflow-y: auto; padding: 4px; }
-.battlefield.is-finished .turn-capsule-heading { grid-template-columns: auto minmax(0, auto); }
-@media (min-width: 601px) {
-  .battlefield.is-finished .seat-bottom .seat-hand { padding-block: 6px; }
-  .battlefield.is-finished .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(52px, 9dvh, 80px); }
+/* 結算沿用戰場各列，只將中央陣法與行動區合併。 */
+.battlefield.is-finished .center-stack { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.battlefield.is-finished .terminal-resolution {
+  container: conclusion / size;
+  grid-template-rows: auto;
+  justify-items: center;
+  align-content: safe center;
+  overflow-y: auto;
+  padding: 4px 64px;
+  background: none;
 }
-@media (min-width: 601px) and (max-height: 700px) {
+.battlefield.is-finished .turn-capsule-heading { grid-template-columns: auto minmax(0, auto); }
+/* 矮螢幕另留結算按鈕所需的空間。 */
+@media (min-width: 601px) and (max-height: 700px), (601px <= width <= 900px) and (max-height: 760px) {
   .battlefield.is-finished { grid-template-rows: 40px 28px 64px minmax(0, 1fr) 112px; gap: 6px; padding: 8px; }
   .battlefield.is-finished .battle-stage-strip { height: 40px; min-height: 40px; }
+  .battlefield.is-finished .turn-capsule { padding-block: 7px; }
   .battlefield.is-finished .player-seat { padding-block: 8px; }
+  .battlefield.is-finished .seat-bottom .seat-hand { padding-block: 6px; }
+  .battlefield.is-finished .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(52px, 9dvh, 60px); }
 }
 @media (max-width: 600px) {
-  .battlefield.is-finished { grid-template-rows: 40px 28px 64px minmax(0, 1fr) 112px; gap: 6px; padding: 8px; }
-  .battlefield.is-finished .battle-stage-strip { height: 40px; min-height: 40px; }
-  .battlefield.is-finished .formation-field { padding: 8px 0; }
-  .battlefield.is-finished:not(.personal-deck) .formation-field { padding-top: 48px; }
-  .battlefield.is-finished .shared-discard-dock { margin: 0; top: 4px; left: 0; }
-  .battlefield.is-finished .shared-discard-dock :deep(.discard-pile-trigger) { width: 30px; }
-}
-@media (max-width: 600px) and (max-height: 700px) {
-  .battlefield.is-finished { grid-template-rows: 40px 28px 56px minmax(0, 1fr) 104px; gap: 4px; }
+  .battlefield.is-finished .terminal-resolution { padding: 4px; }
+  .battlefield.is-finished:not(.personal-deck) .terminal-resolution { padding-top: 52px; }
 }
 </style>
 

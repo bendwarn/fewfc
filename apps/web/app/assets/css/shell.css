@@ -20,13 +20,20 @@
 .notification-trigger { @apply relative grid size-9 place-items-center rounded-full; border: 1px solid var(--ui-glass-stroke); background: var(--ui-glass-fill); color: var(--app-text); }
 .notification-trigger:hover, .notification-trigger[aria-expanded="true"] { border-color: var(--app-accent); color: var(--app-accent-strong); }
 .notification-trigger > span { @apply absolute -right-2 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold; background: var(--app-accent); color: var(--app-on-accent); }
-.notification-panel { @apply w-[min(360px,calc(100vw-32px))] max-h-[calc(100dvh-100px)] grid-rows-[auto_minmax(0,1fr)] overflow-clip; background: var(--app-surface-raised); color: var(--app-text); }
-.notification-panel h2 { @apply mx-3 border-b border-line pb-3 pt-2 font-serif text-base font-bold; }
+.notification-panel { @apply w-[min(360px,calc(100vw-32px))] max-h-[calc(100dvh-100px)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-clip; background: var(--app-surface-raised); color: var(--app-text); }
+.notification-heading { @apply flex min-h-11 items-center justify-between border-b border-line pl-3; }
+.notification-heading h2 { @apply font-serif text-base font-bold; }
+.notification-preference { @apply grid min-h-11 place-items-center border-t border-line text-center text-xs text-muted; }
+.notification-preference span { @apply px-2 py-1; }
+.notification-preference button { @apply w-full font-bold; }
 .notification-panel p { @apply px-4 py-6 text-center text-sm text-muted; overflow-wrap: anywhere; }
 .notification-panel li p { @apply px-3 py-3 text-left; }
 .notification-panel ul { @apply mt-1 min-h-0 overflow-y-auto overscroll-contain; }
+.notification-panel li { @apply grid grid-cols-[minmax(0,1fr)_44px] items-center; }
 .notification-panel li + li { @apply border-t border-line; }
-.notification-panel button { @apply grid w-full grid-cols-[1fr_auto] items-center gap-2 rounded-xl px-3 py-3 text-left text-xs text-gold-light; }
+.notification-panel button { @apply min-h-11 rounded-xl px-3 text-xs text-gold-light; }
+.notification-panel .notification-clear { @apply text-xl text-muted; }
+.notification-entry { @apply grid grid-cols-[1fr_auto] items-center gap-2 py-3 text-left; }
 .notification-panel button:focus-visible { outline: 2px solid var(--app-accent-strong); outline-offset: -2px; }
 .notification-panel strong { @apply col-span-2 text-sm; color: var(--app-text); overflow-wrap: anywhere; }
 .notification-panel button:disabled { cursor: default; opacity: 1; }

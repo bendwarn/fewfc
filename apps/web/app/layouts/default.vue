@@ -2,9 +2,12 @@
   <PlayerShell
     :display-name="session.displayName.value"
     :connection-state="notifications.connectionState.value"
-    :notifications="visibleNotifications"
+    :notifications="notifications.visibleNotifications.value"
     :retained-notifications="notifications.notifications.value"
     :current-game-id="currentGameId"
+    :browser-permission="notifications.browserPermission.value"
+    @request-browser-permission="notifications.requestBrowserPermission()"
+    @clear-notifications="notifications.clearNotifications($event)"
     @home="open('/rooms')"
     @navigate="open"
     @logout="logout"
@@ -20,11 +23,8 @@ import { authClient } from '~/lib/auth-client'
 const router = useRouter()
 const route = useRoute()
 const session = usePlayerSession()
-const notifications = usePlayerNotifications()
+const notifications = usePlayerNotifications(openNotification)
 const currentGameId = computed(() => typeof route.params.gameId === 'string' ? route.params.gameId : undefined)
-const visibleNotifications = computed(() => notifications.visibleNotifications.value.filter(notification => (
-  notification.gameId !== currentGameId.value || notification.kind === 'seatPromoted'
-)))
 
 provide(playerNotificationsKey, notifications)
 
