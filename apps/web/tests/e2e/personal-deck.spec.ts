@@ -31,9 +31,12 @@ test('default room rules lock preconstructed decks and start personal piles', as
 
     await game.start()
 
-    const pileCounts = host.locator('.seat-discard-control .discard-counts')
-    await expect(pileCounts).toHaveCount(2)
-    for (const text of await pileCounts.allTextContents()) expect(text).toMatch(/^0—5[56]$/)
+    const piles = host.locator('.seat-discard-control')
+    await expect(piles).toHaveCount(2)
+    for (const pile of await piles.all()) {
+      await expect(pile.locator('.discard-deck-count')).toHaveText(/^庫\s*5[56]$/)
+      await expect(pile.locator('.discard-ribbon')).toHaveText('棄牌 0')
+    }
   } finally {
     await game.close()
   }
