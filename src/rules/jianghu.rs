@@ -1397,11 +1397,11 @@ pub(crate) fn fan_specs() -> Vec<BaseFormationSpec> {
         .collect()
 }
 
-pub(crate) fn profession_formation_summaries(
+pub(crate) fn profession_formations(
     version: crate::domain::RuleVersion,
     enabled_modules: &[crate::domain::RuleModuleId],
     id: &ProfessionId,
-) -> Vec<(String, String)> {
+) -> Vec<FormationDef> {
     let specs = if version == crate::domain::RuleVersion::Test {
         if !matches!(id.as_str(), INK_SEEKER_ID | BOOK_IMMORTAL_ID) {
             return vec![];
@@ -1413,7 +1413,7 @@ pub(crate) fn profession_formation_summaries(
     specs
         .into_iter()
         .filter(|spec| can_use_profession_formation(enabled_modules, Some(id), &spec.formation.id))
-        .map(|spec| (spec.formation.name, spec.formation.rule_text))
+        .map(|spec| spec.formation)
         .collect()
 }
 

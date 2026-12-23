@@ -300,7 +300,13 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
         } else {
             1
         };
-        (8 + 2 * power.min(6) as i32 + skill_reserve) / availability
+        let shared_fate = if kind == SpiritKind::Death && self.shared_fate_threat(owner) {
+            // 同命只回應陣法效果扣血，下家扣十點，自己仍會受傷。
+            self.health_loss(self.team_of(next), 10) / 2
+        } else {
+            0
+        };
+        (8 + 2 * power.min(6) as i32 + skill_reserve + shared_fate) / availability
     }
 
     pub(super) fn spirit_power_change(&self, owner: &PlayerId, change: i32) -> i32 {
@@ -347,7 +353,7 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
         self.spirit_replacement(crate::rules::pouch::spirit_for_element(element), power)
     }
 
-    fn spirit_replacement(&self, kind: SpiritKind, power: u32) -> i32 {
+    pub(super) fn spirit_replacement(&self, kind: SpiritKind, power: u32) -> i32 {
         let previous = self
             .view
             .spirits

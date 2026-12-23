@@ -5,7 +5,7 @@ use super::{
     knowledge::HandKnowledge,
     rollout::{SimulationRng, public_seed},
     scoring::position_scorer,
-    search::{Plan, is_fire_preparation},
+    search::{Plan, choose_profession, is_fire_preparation},
     tactics::{TacticalBranch, TacticalWorld},
 };
 use crate::application::{apply_event, resolve_trusted_randomness};
@@ -121,6 +121,7 @@ struct Search<'a> {
     player: &'a PlayerId,
     team: &'a TeamId,
     first_turn: u64,
+    followup_actions: usize,
     initial: TacticalScores,
     weights: TacticalWeights,
     nodes: HashMap<InformationSet, Node>,
@@ -144,6 +145,20 @@ pub(super) fn choose(
         &memories[root],
         rules,
     )?;
+    let initial = position_scorer(state, decision, &memories[root], true);
+    let position = initial.position_value();
+    let first = plans.first()?;
+    let compare_professions = first
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::ChangeProfession { .. }));
+    // 轉職能競爭時，所有正收益職業都取得獨立名額。差距太大時只為必要反制加開名額，
+    // 其餘轉職仍可依分數爭取原本的搜尋名額。
+    let competitive = compare_professions
+        || plans
+            .iter()
+            .take_while(|p| first.estimate - p.estimate <= super::rollout::SCORE_WINDOW)
+            .any(|p| matches!(p.commands.first(), Some(Command::ChangeProfession { .. })));
     let group = |command: &Command| match command {
         Command::UseSpiritSkill { .. } => 1,
         Command::TriggerSecretStrategy { .. } => 2,
@@ -155,10 +170,18 @@ pub(super) fn choose(
     let mut branches: Vec<(usize, &Candidate)> = Vec::new();
     for (plan, entry) in plans.iter().enumerate() {
         let command = entry.commands.first()?;
-        if branches
-            .iter()
-            .any(|(_, candidate)| group(&candidate.command) == group(command))
-        {
+        // 直接轉職已按職業去重，另留一條不轉職的直接行動。
+        if matches!(command, Command::ChangeProfession { .. }) {
+            if plan != 0
+                && (entry.estimate <= position
+                    || (!competitive && !initial.targeted_change(command)))
+            {
+                continue;
+            }
+        } else if branches.iter().any(|(_, candidate)| {
+            !matches!(candidate.command, Command::ChangeProfession { .. })
+                && group(&candidate.command) == group(command)
+        }) {
             continue;
         }
         branches.push((
@@ -197,12 +220,13 @@ pub(super) fn choose(
         .iter()
         .find(|seat| seat.id == decision.player)?
         .team;
-    let initial = position_scorer(state, decision, &memories[root], true);
+    // 所有候選用相同的搜尋長度。比較轉職時再看己方第二次後續行動，含中間的補牌與對手回應。
     let mut search = Search {
         rules,
         player: &decision.player,
         team,
         first_turn: state.turn_number,
+        followup_actions: if compare_professions { 2 } else { 1 },
         initial: initial.tactical_scores(),
         weights: initial.tactical_weights(),
         nodes: HashMap::new(),
@@ -329,7 +353,7 @@ pub(super) fn choose(
                 .collect();
         }
     }
-    let (best, gain) = compared
+    let best = compared
         .iter()
         .filter(|candidate| candidate.gain > REPLACEMENT_GAIN)
         .max_by(|a, b| {
@@ -337,7 +361,45 @@ pub(super) fn choose(
                 .total_cmp(&b.gain)
                 .then_with(|| a.branch.cmp(&b.branch))
         })
-        .map_or((0, 0.0), |candidate| (candidate.branch, candidate.gain));
+        .map_or(0, |candidate| candidate.branch);
+    let gain_for = |index| {
+        if index == 0 {
+            Some(0.0)
+        } else {
+            compare(index, &results).map(|c| c.gain)
+        }
+    };
+    let best = if matches!(branches[best].1.command, Command::ChangeProfession { .. })
+        && !worlds[best].iter().flatten().any(|w| w.scores.is_none())
+    {
+        // 以相同未知局面中的收益差修正職業分數。模擬中會輸的路線不參加抽選。
+        let baseline = plans[branches[0].0].estimate - position;
+        choose_profession(
+            decision,
+            best,
+            &initial,
+            branches
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (plan, candidate))| {
+                    if !matches!(candidate.command, Command::ChangeProfession { .. })
+                        || plans[*plan].estimate <= position
+                        || worlds[index][..INITIAL_WORLDS].iter().any(Option::is_none)
+                        || worlds[index].iter().flatten().any(|w| w.reward == -WIN)
+                    {
+                        return None;
+                    }
+                    Some((
+                        index,
+                        &candidate.command,
+                        baseline + gain_for(index)?.round() as i32,
+                    ))
+                }),
+        )
+    } else {
+        best
+    };
+    let gain = gain_for(best).unwrap_or_default();
     let avoidable_loss_worlds = worlds[best]
         .iter()
         .enumerate()
@@ -357,14 +419,7 @@ pub(super) fn choose(
                 command: candidate.command.clone(),
                 selected: index == best,
                 worlds: worlds[index].iter().copied().collect(),
-                comparison_gain: if index == 0 {
-                    Some(0.0)
-                } else {
-                    compared
-                        .iter()
-                        .find(|comparison| comparison.branch == index)
-                        .map(|comparison| comparison.gain)
-                },
+                comparison_gain: gain_for(index),
             })
             .collect(),
     };
@@ -424,7 +479,7 @@ impl Search<'_> {
     ) -> Option<TacticalWorld> {
         let events = execute(self.rules, &state, first, &mut rng)?;
         observe(&mut state, &mut memories, events);
-        let mut budget = MAX_COMMANDS;
+        let mut budget = MAX_COMMANDS * self.followup_actions;
         if plan.complete
             && plan.commands.iter().any(|cmd| match cmd {
                 Command::ActivateProfessionAbility { ability_id, .. }
@@ -455,11 +510,11 @@ impl Search<'_> {
             }
         }
         let mut trace = Vec::new();
-        let mut completed_next_action = false;
+        let mut completed = 0;
         for _ in 0..budget {
             if self.advance(&mut state, &mut memories, &mut rng).is_none()
                 || matches!(state.status, GameStatus::Finished { .. })
-                || (completed_next_action && state.pending_choice.is_none())
+                || (completed >= self.followup_actions && state.pending_choice.is_none())
             {
                 break;
             }
@@ -484,7 +539,17 @@ impl Search<'_> {
             };
             let key = information_set(&state, &actor, &memories[seat])?;
             if !self.nodes.contains_key(&key) {
-                let decision = commands::decision_for_rollout(&state, &actor).ok()?;
+                // 比較轉職的第一次接招時，完整檢查所有選牌，避免略過低階專屬陣法。
+                let decision = if self.followup_actions > 1
+                    && completed == 0
+                    && actor == *self.player
+                    && state.turn_number > self.first_turn
+                {
+                    commands::decision_for_policy(&state, &actor, false)
+                } else {
+                    commands::decision_for_rollout(&state, &actor)
+                }
+                .ok()?;
                 let scoring = position_scorer(&state, &decision, &memories[seat], true);
                 let mut candidates = decision
                     .candidates
@@ -500,6 +565,13 @@ impl Search<'_> {
                     })
                     .collect::<Vec<_>>();
                 candidates.sort_by_key(|(value, _)| std::cmp::Reverse(*value));
+                let mut professions = std::collections::HashSet::new();
+                candidates.retain(|(_, c)| match &c.command {
+                    Command::ChangeProfession { profession, .. } => {
+                        professions.insert(profession.clone())
+                    }
+                    _ => true,
+                });
                 let main_action = candidates
                     .iter()
                     .find(|(_, candidate)| candidate.role == Some(MainPhaseCommandRole::Action));
@@ -531,9 +603,12 @@ impl Search<'_> {
             let Some(events) = execute(self.rules, &state, candidate, &mut rng) else {
                 break;
             };
-            completed_next_action |= actor == *self.player
+            if actor == *self.player
                 && state.turn_number > self.first_turn
-                && candidate.role == Some(MainPhaseCommandRole::Action);
+                && candidate.role == Some(MainPhaseCommandRole::Action)
+            {
+                completed += 1;
+            }
             observe(&mut state, &mut memories, events);
             trace.push((key, branch));
         }
@@ -567,7 +642,7 @@ impl Search<'_> {
         Some(TacticalWorld {
             scores,
             reward,
-            lost_before_next_action: reward == -WIN && !completed_next_action,
+            lost_before_next_action: reward == -WIN && completed == 0,
         })
     }
 

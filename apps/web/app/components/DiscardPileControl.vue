@@ -180,4 +180,12 @@ function requestToggle(event: MouseEvent) {
 }
 .discard-ribbon b { color: #ffda89; font-weight: 800; }
 .discard-ribbon .three-digits { font-size: 10px; }
+/* 桌面下排沿用飾帶，保留較大的棄牌預覽與點擊範圍。 */
+@media (min-width: 601px) {
+  .compact.discard-position-bottom .discard-pile-trigger { width: 60px; height: 76px; }
+  .compact.discard-position-bottom .discard-pile-trigger::before { width: 40px; height: 60px; }
+  .compact.discard-position-bottom .discard-pile-trigger :deep(.featured-discard-card),
+  .compact.discard-position-bottom .discard-deck-count { width: 46px; height: 69px; }
+  .compact.discard-position-bottom .discard-deck-count { padding-top: 5px; font-size: 15px; line-height: 20px; }
+}
 </style>

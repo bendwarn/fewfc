@@ -744,8 +744,9 @@ test('2v2 四位玩家各自報名資料、準備並完成實戰', async ({ brow
     await chooseInitialPouch(players)
     await Promise.all(players.map(async player => {
       await expect(player.page.locator('.team-hp-meter')).toHaveCount(2)
-      await expect(player.page.locator('.player-seat .team-label').filter({ hasText: '我方' })).toHaveCount(2)
-      await expect(player.page.locator('.player-seat .team-label').filter({ hasText: '對方' })).toHaveCount(2)
+      await expect(player.page.locator('.seat-bottom')).toHaveAccessibleName(/，我方/)
+      await expect(player.page.locator('.seat-top .team-label').filter({ hasText: '我方' })).toHaveCount(1)
+      await expect(player.page.locator('.seat-top .team-label').filter({ hasText: '對方' })).toHaveCount(2)
     }))
     await finishGameThroughPlayerActions(players)
     await Promise.all(players.map(player => expect(player.page.locator('.result-panel')).toBeVisible()))

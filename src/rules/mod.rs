@@ -693,6 +693,21 @@ impl<'a> FormationMatcher<'a> {
         self
     }
 
+    pub(crate) fn matches_formation(
+        &self,
+        formation: &FormationDef,
+        residual: Option<(Element, u32)>,
+        facts: &[SubmittedCardFacts],
+    ) -> bool {
+        if confluence::is_profession_formation(&formation.id) {
+            confluence::formation_matches(&formation.id, residual, facts)
+        } else if dark::is_profession_formation(&formation.id) {
+            dark::formation_matches(&formation.id, facts)
+        } else {
+            self.matches(&formation.pattern, facts)
+        }
+    }
+
     pub(crate) fn matches(
         &self,
         pattern: &FormationPattern,
@@ -760,9 +775,12 @@ fn matches_unordered_sequence(submitted: &[Element], length: usize, cycle: &[Ele
     })
 }
 
-pub(crate) fn base_formation_registry() -> FormationRegistry {
-    FormationRegistry::new(base_formations(), base_effects())
-        .expect("base formation registry must be internally consistent")
+pub(crate) fn base_formation_registry() -> &'static FormationRegistry {
+    static REGISTRY: std::sync::LazyLock<FormationRegistry> = std::sync::LazyLock::new(|| {
+        FormationRegistry::new(base_formations(), base_effects())
+            .expect("base formation registry must be internally consistent")
+    });
+    &REGISTRY
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

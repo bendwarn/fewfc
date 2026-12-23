@@ -1,17 +1,21 @@
 use super::{
-    Candidate, ComputerDecision, Decision, commands, knowledge::HandKnowledge, rollout,
-    scoring::position_scorer, tree,
+    Candidate, ComputerDecision, Decision, commands,
+    knowledge::HandKnowledge,
+    rollout,
+    scoring::{Scoring, position_scorer},
+    tree,
 };
 use crate::application::apply_event;
 use crate::domain::{
-    Command, GameError, GameEvent, GameOutcome, GameState, GameStatus, Phase, PlayerId,
-    SecretStrategyDecision, SpiritSkill, ValidationError,
+    CardInstanceId, Command, Element, GameError, GameEvent, GameOutcome, GameState, GameStatus,
+    Phase, PlayerId, SecretStrategyDecision, SpiritSkill, ValidationError,
 };
+use crate::public_view::PublicCardRefs;
 use crate::rules::{
     ImmediateEffect, MainPhaseCommandRole, OfficialRules, ProfessionAbilityEffect, RuleConsequence,
 };
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const EFFECT_DEPTH: usize = 2;
 const ROOT_BRANCHES_PER_KIND: usize = 2;
@@ -76,8 +80,26 @@ pub(super) fn choose(
         let index = analysis
             .as_ref()
             .map(|result| result.plan)
-            .or_else(|| rollout::choose(&rules, state, &decision, knowledge, &plans))
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                let best =
+                    rollout::choose(&rules, state, &decision, knowledge, &plans).unwrap_or(0);
+                if !matches!(
+                    plans.get(best).and_then(|p| p.commands.first()),
+                    Some(Command::ChangeProfession { .. })
+                ) {
+                    return best;
+                }
+                let scoring = position_scorer(state, &decision, knowledge, true);
+                let position = scoring.position_value();
+                choose_profession(
+                    &decision,
+                    best,
+                    &scoring,
+                    plans.iter().enumerate().filter_map(|(i, plan)| {
+                        Some((i, plan.commands.first()?, plan.estimate - position))
+                    }),
+                )
+            });
         (index, analysis)
     } else {
         (0, None)
@@ -109,6 +131,64 @@ pub(super) fn choose(
             .map_or(0, |result| result.avoidable_loss_worlds),
         tactical_trace: analysis.map(|result| result.tactical_trace),
     })
+}
+
+// 先決定是否值得花主行動轉職，再依各職業最佳合法付牌的正收益抽選。
+pub(super) fn choose_profession<'a>(
+    decision: &Decision,
+    best: usize,
+    scoring: &Scoring<'_, impl Fn(CardInstanceId) -> (Element, i32)>,
+    options: impl Iterator<Item = (usize, &'a Command, i32)>,
+) -> usize {
+    let weights = scoring.tactical_weights();
+    if weights.urgency > 0 || weights.next_poison_tick_lethal {
+        return best;
+    }
+    let mut routes = Vec::new();
+    let mut counter = None;
+    for (index, command, score) in options {
+        if score <= 0 || !matches!(command, Command::ChangeProfession { .. }) {
+            continue;
+        }
+        if scoring.targeted_change(command) {
+            counter = counter.max(Some((score, index == best, index)));
+        }
+        routes.push((index, score as u64));
+    }
+    if routes.len() < 2 || !routes.iter().any(|&(index, _)| index == best) {
+        return best;
+    }
+    if let Some((_, _, index)) = counter {
+        return index;
+    }
+    // 同一席位同一回合可重算，開局隨自己的發牌變化。絕不讀取牌堆順序或別人的手牌。
+    let mut rng = rollout::SimulationRng(rollout::public_seed(decision));
+    if let Some(PublicCardRefs::Known(hand)) = decision
+        .view
+        .hands
+        .iter()
+        .find(|hand| hand.player == decision.player)
+        .map(|h| &h.cards)
+    {
+        let mut cards = hand.clone();
+        cards.sort_unstable();
+        for card in cards {
+            rng.0 = rng.next_u64() ^ card.as_u64();
+        }
+    }
+    weighted_index(&routes, rng.next_u64()).unwrap_or(best)
+}
+
+fn weighted_index(routes: &[(usize, u64)], draw: u64) -> Option<usize> {
+    let total = routes.iter().map(|&(_, score)| score).sum::<u64>();
+    let mut ticket = draw.checked_rem(total)?;
+    for &(index, weight) in routes {
+        if ticket < weight {
+            return Some(index);
+        }
+        ticket -= weight;
+    }
+    None
 }
 
 pub(super) fn quick_command(
@@ -189,11 +269,29 @@ fn plans(
         .collect::<Result<Vec<_>, String>>()?;
     candidates.sort_unstable_by_key(|(score, index, _, _)| Reverse((*score, *index)));
     let mut selection = Vec::new();
+    let mut professions = HashSet::new();
+    let mut ordinary = 0;
     for &(score, _, candidate, _) in &candidates {
         if candidate.role == Some(MainPhaseCommandRole::ActiveEffect) {
             continue;
         }
+        // 同一職業只保留付牌後局面最好的合法組合。轉職不得占掉直接出牌的名額。
+        let change = match &candidate.command {
+            Command::ChangeProfession { profession, .. } if depth == EFFECT_DEPTH => {
+                if professions.contains(profession) {
+                    continue;
+                }
+                Some(profession)
+            }
+            _ if ordinary == main_limit => continue,
+            _ => None,
+        };
         if validate(rules, state, candidate)?.is_some() {
+            if let Some(id) = change {
+                professions.insert(id);
+            } else {
+                ordinary += 1;
+            }
             selection.push(Plan {
                 estimate: position + score,
                 commands: vec![candidate.command.clone()],
@@ -201,7 +299,7 @@ fn plans(
                 complete: candidate.role == Some(MainPhaseCommandRole::Action)
                     && !candidate.needs_random_hand(),
             });
-            if selection.len() == main_limit {
+            if depth != EFFECT_DEPTH && selection.len() == main_limit {
                 break;
             }
         }
@@ -438,4 +536,19 @@ fn project_effect(
             && projected.turn_number == state.turn_number
             && projected.current_player() == state.current_player()))
     .then_some(projected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weighted_tickets_cover_each_profession_in_proportion_to_its_score() {
+        let routes = [(5, 1), (2, 3), (4, 0), (7, 6)];
+        let selected = (0..10)
+            .map(|n| weighted_index(&routes, n).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(selected, [5, 2, 2, 2, 7, 7, 7, 7, 7, 7]);
+        assert_eq!(weighted_index(&[(1, 0)], 0), None);
+    }
 }

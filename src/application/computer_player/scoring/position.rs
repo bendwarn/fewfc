@@ -12,22 +12,23 @@ use crate::rules::pouch::{LURE_PLAYER_STATUS, LURE_SPIRIT_STATUS};
 // 看不到牌面時，以三級牌的基礎價值估計。
 pub(super) const UNKNOWN_CARD_VALUE: i32 = 3;
 
-#[derive(Clone, Copy)]
 pub(super) struct ProfessionAssets {
     abilities: i32,
-    formations: i32,
+    pub(super) formations: Vec<crate::rules::FormationDef>,
     progressions: i32,
 }
 
 impl ProfessionAssets {
-    fn value(self, reserve: i32) -> i32 {
+    fn value(&self, reserve: i32) -> i32 {
         let membership =
             |low, high| 100 * reserve.clamp(low, high).saturating_sub(low) / (high - low);
         let urgent = 100 - membership(10, 45);
         let growth = membership(55, 85);
         let balanced = 100 - urgent - growth;
         // 危急局面折減後續機會，生命充足時提高陣法與升階的投資價值。
-        let formations = self.formations * (3 * urgent + 5 * balanced + 7 * growth);
+        // 每回合只有一次主行動。每招基準分相同，取平均等同只計一招。
+        let formations =
+            i32::from(!self.formations.is_empty()) * (3 * urgent + 5 * balanced + 7 * growth);
         let progressions = self.progressions * (urgent + 3 * balanced + 5 * growth);
         let value = 7 * self.abilities + (formations + progressions + 50) / 100;
         value + 13 * i32::from(value > 0)
@@ -145,15 +146,23 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         id: &ProfessionId,
         hand: &[CardInstanceId],
     ) -> i32 {
-        let assets = *self
-            .profession_assets
+        let assets = self.assets_for(id);
+        let team = self.team_of(owner);
+        let threat = self.incoming_attack(owner);
+        let hp = self.hp(team).saturating_add(self.shield(owner).min(threat));
+        let reserve = (hp - 2 * threat).saturating_mul(100) / self.hp_cap(team).max(1);
+        assets.value(reserve) + self.profession_opportunity(owner, id, hand, reserve)
+    }
+
+    pub(super) fn assets_for(&self, id: &ProfessionId) -> std::rc::Rc<ProfessionAssets> {
+        self.profession_assets
             .borrow_mut()
             .entry(id.clone())
             .or_insert_with(|| {
                 let modules = &self.view.enabled_rule_modules;
                 let catalog =
                     crate::rules::profession::catalog_for_version(modules, self.view.rule_version);
-                ProfessionAssets {
+                std::rc::Rc::new(ProfessionAssets {
                     abilities: if crate::rules::hero::is_first_tier(id) {
                         // 五個一階學派的專精是不同打法，依局面計價。
                         2
@@ -161,20 +170,15 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                         crate::rules::profession::effective_ability_ids_in_catalog(&catalog, id)
                             .len() as i32
                     },
-                    formations: crate::rules::profession::profession_formation_summaries(
+                    formations: crate::rules::profession::profession_formations(
                         self.view.rule_version,
                         modules,
                         id,
-                    )
-                    .len() as i32,
+                    ),
                     progressions: crate::rules::profession::progression_count(&catalog, id) as i32,
-                }
-            });
-        let team = self.team_of(owner);
-        let threat = self.incoming_attack(owner);
-        let hp = self.hp(team).saturating_add(self.shield(owner).min(threat));
-        let reserve = (hp - 2 * threat).saturating_mul(100) / self.hp_cap(team).max(1);
-        assets.value(reserve) + self.profession_opportunity(owner, id, hand, reserve)
+                })
+            })
+            .clone()
     }
 
     fn material(&self) -> TacticalScores {
@@ -787,10 +791,20 @@ mod tests {
     fn profession_development_changes_gradually_with_life_reserve() {
         let assets = ProfessionAssets {
             abilities: 2,
-            formations: 2,
+            formations: crate::rules::dark::profession_formations(
+                &[],
+                &ProfessionId::new(crate::rules::dark::DARK_WALKER_ID),
+            ),
             progressions: 3,
         };
         let values = [-10, 10, 30, 50, 70, 85, 100].map(|reserve| assets.value(reserve));
-        assert_eq!(values, [36, 36, 42, 46, 51, 56, 56]);
+        assert_eq!(values, [33, 33, 38, 41, 45, 49, 49]);
+        assert_eq!(assets.formations.len(), 5);
+        let mut single = assets;
+        single.formations.truncate(1);
+        assert_eq!(
+            values,
+            [-10, 10, 30, 50, 70, 85, 100].map(|reserve| single.value(reserve))
+        );
     }
 }

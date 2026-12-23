@@ -160,7 +160,6 @@
 }
 .portrait-table .action-dock { height: auto; max-height: inherit; }
 .portrait-table .formation-field { container-type: size; align-content: center; padding: 0 4px; }
-.portrait-table .formation-field-heading { display: none; }
 .portrait-table .previous-formation {
   grid-template: auto auto / auto auto;
   align-items: center;

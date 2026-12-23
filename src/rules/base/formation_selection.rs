@@ -14,6 +14,7 @@ pub(super) struct FormationSelection<'a> {
     enabled_rule_modules: Vec<crate::domain::RuleModuleId>,
     profession: Option<crate::domain::ProfessionId>,
     profession_abilities_suppressed: bool,
+    proficiencies: Vec<crate::rules::hero::ProfessionAbility>,
     cards: Vec<CardInstanceId>,
     facts: Vec<SubmittedCardFacts>,
     virtual_card: Option<VirtualFormationCard>,
@@ -124,6 +125,10 @@ impl<'a> FormationSelection<'a> {
             state,
             enabled_rule_modules: state.enabled_rule_modules.clone(),
             profession: state.profession_for(player).cloned(),
+            // 同一組選牌會查詢整份陣法目錄，只展開一次繼承的專精。
+            proficiencies: state.profession_for(player).map_or_else(Vec::new, |id| {
+                crate::rules::hero::effective_abilities(&state.enabled_rule_modules, id)
+            }),
             profession_abilities_suppressed: crate::rules::pouch::profession_is_suppressed(
                 state, player,
             ),
@@ -489,25 +494,13 @@ impl<'a> FormationSelection<'a> {
         }
 
         let mut options = Vec::new();
-        let formation_matches = if crate::rules::confluence::is_profession_formation(&formation.id)
-        {
-            crate::rules::confluence::formation_matches(
-                &formation.id,
-                self.residual_card_facts,
-                &self.facts,
-            )
-        } else if crate::rules::dark::is_profession_formation(&formation.id) {
-            crate::rules::dark::formation_matches(&formation.id, &self.facts)
-        } else {
-            matcher.matches(&formation.pattern, &self.facts)
-        };
-        if formation_matches {
+        if matcher.matches_formation(formation, self.residual_card_facts, &self.facts) {
             options.push(None);
         }
 
         if !self.profession_abilities_suppressed
             && crate::rules::hero::matches_proficiency(
-                &self.enabled_rule_modules,
+                &self.proficiencies,
                 self.profession.as_ref(),
                 &formation.id,
                 &self.facts,
@@ -556,7 +549,7 @@ impl<'a> FormationSelection<'a> {
                 )
                 && !self.profession_abilities_suppressed
                 && crate::rules::hero::matches_proficiency(
-                    &self.enabled_rule_modules,
+                    &self.proficiencies,
                     self.profession.as_ref(),
                     &formation.id,
                     &self.facts,
@@ -619,7 +612,7 @@ impl<'a> FormationSelection<'a> {
             || crate::rules::dark::formation_matches(&formation.id, &self.facts)
             || !self.profession_abilities_suppressed
                 && crate::rules::hero::matches_proficiency(
-                    &self.enabled_rule_modules,
+                    &self.proficiencies,
                     self.profession.as_ref(),
                     &formation.id,
                     &self.facts,

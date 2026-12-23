@@ -417,7 +417,7 @@ pub(crate) fn profession_catalog_entries() -> Vec<crate::rules::profession::Prof
         .collect()
 }
 
-fn effective_abilities(
+pub(super) fn effective_abilities(
     enabled_modules: &[crate::domain::RuleModuleId],
     id: &ProfessionId,
 ) -> Vec<ProfessionAbility> {
@@ -487,10 +487,10 @@ pub(crate) fn effective_ability_summaries(
         .collect()
 }
 
-pub(crate) fn profession_formation_summaries(
+pub(crate) fn profession_formations(
     enabled_modules: &[crate::domain::RuleModuleId],
     id: &ProfessionId,
-) -> Vec<(String, String)> {
+) -> Vec<FormationDef> {
     formation_specs()
         .into_iter()
         .filter(|formation| {
@@ -498,7 +498,7 @@ pub(crate) fn profession_formation_summaries(
                 && can_use_profession_formation(enabled_modules, Some(id), &formation.formation.id)
                 && is_profession_formation(&formation.formation.id)
         })
-        .map(|formation| (formation.formation.name, formation.formation.rule_text))
+        .map(|formation| formation.formation)
         .collect()
 }
 
@@ -692,8 +692,8 @@ pub(super) fn submitted_card_facts(
         .collect()
 }
 
-pub(crate) fn matches_proficiency(
-    enabled_modules: &[crate::domain::RuleModuleId],
+pub(super) fn matches_proficiency(
+    abilities: &[ProfessionAbility],
     profession: Option<&ProfessionId>,
     formation_id: &str,
     cards: &[SubmittedCardFacts],
@@ -701,7 +701,6 @@ pub(crate) fn matches_proficiency(
     let Some(profession) = profession else {
         return false;
     };
-    let abilities = effective_abilities(enabled_modules, profession);
     match formation_id {
         "weapon" if abilities.contains(&ProfessionAbility::WeaponProficiency) => {
             cards.len() == 2 && cards.iter().any(|card| card.element == Element::Metal)

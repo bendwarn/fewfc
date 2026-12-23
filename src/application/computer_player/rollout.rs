@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 const ROOT_WIDTH: usize = 3;
 const SAMPLES: usize = 7;
-const SCORE_WINDOW: i32 = 36;
+pub(super) const SCORE_WINDOW: i32 = 36;
 const MAX_AUTOMATIC_STEPS: usize = 12;
 
 pub(super) struct DrawForecast {
@@ -449,15 +449,18 @@ pub(super) fn public_seed(decision: &Decision) -> u64 {
 pub(super) struct SimulationRng(pub(super) u64);
 
 impl SimulationRng {
+    pub(super) fn next_u64(&mut self) -> u64 {
+        // SplitMix64 讓 WASM 與原生測試使用相同的種子序列。
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut random = self.0;
+        random = (random ^ (random >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        random = (random ^ (random >> 27)).wrapping_mul(0x94d049bb133111eb);
+        random ^ (random >> 31)
+    }
+
     pub(super) fn shuffle_prefix<T>(&mut self, items: &mut [T], count: usize) {
         for index in 0..count.min(items.len().saturating_sub(1)) {
-            // SplitMix64 讓 WASM 與原生測試使用相同的公開種子序列。
-            self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-            let mut random = self.0;
-            random = (random ^ (random >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-            random = (random ^ (random >> 27)).wrapping_mul(0x94d049bb133111eb);
-            random ^= random >> 31;
-            let offset = (random % (items.len() - index) as u64) as usize;
+            let offset = (self.next_u64() % (items.len() - index) as u64) as usize;
             items.swap(index, index + offset);
         }
     }

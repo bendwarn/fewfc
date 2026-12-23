@@ -36,7 +36,7 @@
         </Transition>
       </div>
       <span class="environment-chip" aria-live="polite">
-        <i aria-hidden="true">{{ environmentGlyph }}</i>{{ environmentLabel(state.environment) }}
+        <i aria-hidden="true">{{ environmentText[0] }}</i>{{ environmentText }}
       </span>
     </header>
 
@@ -84,11 +84,9 @@
             :class="{ connected: playerConnected(seat.player) }"
             :title="playerConnected(seat.player) ? '已連線' : '已斷線'"
           />
-          <span class="avatar" aria-hidden="true">{{ playerInitial(seat.player) }}</span>
-          <span class="player-name-block">
-            <strong :title="playerLabel(seat.player)">{{ playerLabel(seat.player) }}</strong>
-            <small class="team-label">{{ teamLabel(seat.player) }}</small>
-          </span>
+          <strong :title="playerLabel(seat.player)">{{ seatName(seat.player) }}<span v-if="computerPlayerNames?.[seat.player]" class="sr-only">（電腦）</span></strong>
+          <ComputerPlayerIcon v-if="computerPlayers.includes(seat.player)" />
+          <small v-if="seat.player !== anchorPlayer" class="team-label" :class="teamSide(teamForPlayer(seat.player))">{{ teamLabel(seat.player) }}</small>
         </div>
 
         <BattleStatusText v-if="seat.spirit" class="player-spirit" :text="seat.spirit.summary" />
@@ -103,11 +101,10 @@
           @focus="openProfessionSummary(seat.player, $event.currentTarget as HTMLElement)"
           @blur="closeProfessionSummary"
           @keydown.esc.prevent="closeProfessionSummary"
-        ><span class="profession-prefix">職業・</span>{{ professionFor(seat.player)!.name }}</span>
+        >{{ professionFor(seat.player)!.name }}</span>
         <span v-else class="profession-badge profession-unknown">尚未轉職</span>
 
         <div class="player-statuses">
-          <span v-if="isActing(seat.player)" class="turn-status">回合中</span>
           <span v-if="responseBadgePlayer === seat.player" class="response-status">需要回應</span>
           <span v-if="reconnectingPlayer === seat.player" class="reconnecting-label">重新連線中</span>
           <span v-for="counter in counterEffectsFor(seat.player)" :key="`${seat.player}-${counter.effectId}`" class="counter-badge">反制 · {{ counter.effectName }}</span>
@@ -143,7 +140,7 @@
       <DiscardPileControl
         v-if="usesPersonalDeck"
         class="seat-discard-control"
-        :compact="portraitTable"
+        compact
         :owner="seat.player"
         :owner-label="playerLabel(seat.player)"
         :count="personalCounts(seat.player).discard"
@@ -192,9 +189,7 @@
           <span class="seat-title">
             <i class="connection-dot" :class="{ connected: playerConnected(seat.player) }" />
             <strong>{{ seatName(seat.player) }}</strong>
-            <svg v-if="computerPlayers.includes(seat.player)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <rect x="2" y="4" width="20" height="13" rx="2" /><path d="M12 17v4m-5 0h10" />
-            </svg>
+            <ComputerPlayerIcon v-if="computerPlayers.includes(seat.player)" />
             <span v-else class="seat-chevron" aria-hidden="true">›</span>
           </span>
           <span class="seat-meta" :id="`${seatDescriptionId}-${seat.position}-${seat.compactColumn}`">
@@ -269,10 +264,7 @@
             </template>
           </GameConclusionPanel>
           <template v-else>
-            <div class="formation-field-heading">
-              <span class="formation-field-label">戰場・陣法區</span>
-            </div>
-            <div class="previous-formation" :class="{ 'is-empty': !state.previousTurnFormation }">
+            <div class="previous-formation" role="group" aria-label="陣法區" :class="{ 'is-empty': !state.previousTurnFormation }">
               <template v-if="state.previousTurnFormation">
                 <small>上一回合 · {{ seatName(state.previousTurnFormation.player) }}</small>
                 <strong>{{ state.previousTurnFormation.formationName ?? (mode === 'live' ? '蓋牌' : '陣法') }}</strong>
@@ -431,6 +423,7 @@ import AnchoredSurface from './AnchoredSurface.vue'
 import BattleStatusText from './BattleStatusText.vue'
 import BattlefieldDetailLayer from './BattlefieldDetailLayer.vue'
 import CardChoiceMatrix from './CardChoiceMatrix.vue'
+import ComputerPlayerIcon from './ComputerPlayerIcon.vue'
 import DiscardPileControl from './DiscardPileControl.vue'
 import GameCard from './GameCard.vue'
 import GameConclusionPanel from './GameConclusionPanel.vue'
@@ -608,9 +601,7 @@ const turnCapsuleKey = computed(() => [
   decisionPlayer.value ?? '',
   props.state.pendingRandomness ? 'randomness' : '',
 ].join(':'))
-const environmentGlyph = computed(() => props.state.environment
-  ? { Metal: '金', Wood: '木', Water: '水', Fire: '火', Earth: '土' }[props.state.environment]
-  : '無')
+const environmentText = computed(() => environmentLabel(props.state.environment))
 const pendingChoiceHeadline = computed(() => {
   const choice = props.state.pendingChoice
   if (!choice) return '需要完成對局選擇'
@@ -650,7 +641,7 @@ const battleStatus = computed<BattleStatus>(() => {
 })
 const battleContext = computed(() => {
   const { turn, hp } = battleStatus.value
-  return [turn, environmentLabel(props.state.environment), ...hp.map(entry => `${entry.label}生命值 ${entry.hp}`)].join('。')
+  return [turn, environmentText.value, ...hp.map(entry => `${entry.label}生命值 ${entry.hp}`)].join('。')
 })
 // 其餘由房間頁播報的等候提示只補進摘要，避免重複播報。
 const battleSummary = computed(() => {
@@ -951,7 +942,6 @@ function playerLabel(player: PlayerId | null): string {
   const index = props.state.turnOrder.indexOf(player)
   return props.displayNames[player] ?? (index >= 0 ? `玩家 ${index + 1}` : '玩家')
 }
-function playerInitial(player: PlayerId) { return playerLabel(player).trim().charAt(0).toUpperCase() || '玩' }
 function teamForPlayer(player: PlayerId): TeamId { return props.state.players.find(candidate => candidate.id === player)?.team ?? '' }
 function teamSide(team: TeamId) {
   if (!perspectiveTeam.value || !team) return
@@ -990,7 +980,7 @@ function playerSummary(player: PlayerId) {
   const pouch = pouchFor(player)
   return [
     history ? `召星・${history}` : null,
-    `錦囊・${pouch?.card?.label ?? (pouch ? '覆蓋牌' : '無')}`,
+    pouch ? `錦囊・${pouch.card?.label ?? '覆蓋牌'}` : null,
   ].filter((fact): fact is string => Boolean(fact))
 }
 function coveredPassiveSummary(player: PlayerId) {
@@ -1015,7 +1005,7 @@ function starLabel(star: NonNullable<ReturnType<typeof teamStar>>) { return { Me
 function environmentLabel(value: Element | null) { return value ? { Metal: '金行', Wood: '木行', Water: '水行', Fire: '火行', Earth: '土行' }[value] : '無環境' }
 function isActing(player: PlayerId) { return props.state.status !== 'Finished' && props.state.currentPlayer === player }
 function seatName(player: PlayerId) {
-  return portraitTable.value && props.computerPlayers.includes(player)
+  return props.computerPlayers.includes(player)
     ? props.computerPlayerNames?.[player] ?? playerLabel(player)
     : playerLabel(player)
 }
@@ -1076,16 +1066,16 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .turn-number { color: var(--app-text); font-family: var(--font-serif); font-size: 22px; font-weight: 700; white-space: nowrap; }
 .turn-capsule strong { min-width: 0; overflow: hidden; color: var(--app-text); font-family: var(--font-serif); font-size: 24px; line-height: 1.25; text-overflow: ellipsis; }
 .turn-phase { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--stage-text-soft); font-size: 12px; white-space: nowrap; }
-.environment-chip { @apply absolute right-0 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-semibold; border: 1px solid color-mix(in srgb, var(--battle-accent) 46%, var(--glass-stroke)); background: var(--glass-surface); color: var(--app-text); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-.environment-chip i { @apply grid size-5 place-items-center rounded-full not-italic; background: color-mix(in srgb, var(--battle-accent) 22%, transparent); color: var(--battle-accent); }
+.environment-chip { @apply absolute right-0 inline-flex items-center rounded-full px-3 py-1.5 text-xs font-semibold; border: 1px solid color-mix(in srgb, var(--battle-accent) 46%, var(--glass-stroke)); background: var(--glass-surface); color: var(--app-text); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.environment-chip i { display: none; }
 .team-hp-strip { @apply relative z-1 col-span-3 flex min-w-0 items-center justify-center gap-3; grid-row: 2; }
 .team-hp-card { @apply grid min-w-0 flex-1 items-center gap-2 rounded-xl px-3 py-1.5; grid-template-columns: auto auto minmax(0, 1fr); max-width: 420px; }
 .team-hp-card:has(.team-star) { grid-template-columns: auto auto minmax(0, 1fr) minmax(0, max-content); }
 .team-star, .player-spirit { font-size: 12px; font-weight: 600; line-height: 14px; color: var(--app-accent-strong); }
 .player-identity .player-spirit { flex-basis: 100%; }
 .team-hp-label { @apply whitespace-nowrap font-bold; color: var(--app-text); font-size: 12px; }
-.team-hp-label.ally, .seat-meta .ally { color: var(--app-success); }
-.team-hp-label.opponent, .seat-meta .opponent { color: var(--app-danger); }
+.team-hp-label.ally, .player-seat .ally { color: var(--app-success); }
+.team-hp-label.opponent, .player-seat .opponent { color: var(--app-danger); }
 .team-hp-value { @apply whitespace-nowrap; color: var(--app-text); font-size: 15px; font-variant-numeric: tabular-nums; }
 .team-hp-value small { color: var(--stage-text-soft); font-size: 12px; }
 .team-hp-meter { height: 8px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--app-text) 13%, transparent); }
@@ -1099,22 +1089,21 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .player-seat.is-expanded { z-index: 4; }
 .player-identity { @apply flex min-h-0 min-w-0 max-h-full max-w-full flex-wrap items-center gap-x-2 gap-y-1 overflow-y-auto; grid-column: 1 / -1; grid-row: 1; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--glass-stroke) transparent; }
 .player-identity:focus-visible { outline: 2px solid var(--battle-accent); outline-offset: 2px; }
-.player-heading { @apply flex min-w-0 items-center gap-2; }
-.player-name-block { @apply grid min-w-0; }
-.player-name-block strong { @apply max-w-48 truncate; font-size: 16px; color: var(--app-text); }
-.team-label { color: var(--stage-text-soft); font-size: 11px; }
-.avatar { @apply grid size-[38px] shrink-0 place-items-center rounded-full font-extrabold; background: color-mix(in srgb, var(--battle-accent) 74%, #f1e8cf); color: #171d18; box-shadow: inset 0 1px rgba(255,255,255,.65); }
+.player-heading { @apply flex w-full min-w-0 items-center gap-1.5; }
+.player-heading strong { @apply truncate; font-size: 16px; color: var(--app-text); }
+.player-heading svg { flex: none; color: var(--stage-text-soft); }
+.team-label { flex: none; color: var(--stage-text-soft); font-size: 12px; font-weight: 600; }
 .connection-dot { @apply size-2 shrink-0 rounded-full border border-[#9d554b] bg-[#a85349]; }
 .connection-dot.connected { @apply border-[#477557] bg-[#63a979]; }
 .player-statuses { @apply flex min-w-0 max-w-full flex-wrap gap-1; }
-.reconnecting-label, .counter-badge, .shield-badge, .profession-badge, .effect-summary, .turn-status, .response-status { @apply max-w-full truncate rounded-md border px-[8px] py-[4px] text-[11px] whitespace-nowrap; }
+.player-statuses:empty, .player-expanded-summary:empty { display: none; }
+.reconnecting-label, .counter-badge, .shield-badge, .profession-badge, .effect-summary, .response-status { @apply max-w-full truncate rounded-md border px-[8px] py-[4px] text-[11px] whitespace-nowrap; }
 .reconnecting-label { border-color: rgba(203,166,86,.4); background: rgba(86,67,26,.28); color: #f0ce7e; }
 .counter-badge { border-color: rgba(203,166,86,.4); background: rgba(86,67,26,.22); color: #e8cb86; }
 .shield-badge { border-color: rgba(117,185,202,.4); background: rgba(35,87,102,.24); color: #9bd9e8; }
 .effect-summary { border-color: rgba(191,124,126,.42); background: rgba(98,51,57,.22); color: #efb2b6; }
 .profession-badge { @apply relative outline-none; border-color: color-mix(in srgb, var(--battle-accent) 34%, transparent); background: color-mix(in srgb, var(--battle-accent) 12%, transparent); color: color-mix(in srgb, var(--app-text) 92%, var(--battle-accent)); }
 .profession-unknown { border-color: var(--glass-stroke); background: transparent; color: var(--stage-text-soft); }
-.turn-status { border-color: rgba(201,163,79,.48); background: rgba(119,89,30,.3); color: #f0d18a; }
 .response-status { border-color: rgba(94,183,161,.52); background: rgba(28,103,87,.3); color: #9ce0cf; }
 .player-detail-toggle, .compact-hand-button { @apply inline-flex min-h-8 items-center justify-center rounded-lg px-3 text-xs whitespace-nowrap; border: 1px solid var(--glass-stroke); background: color-mix(in srgb, var(--glass-surface-strong) 78%, transparent); color: var(--app-text); }
 .player-detail-toggle:hover, .compact-hand-button:hover { border-color: var(--battle-accent); color: var(--battle-accent); }
@@ -1151,8 +1140,6 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .seat-top .compact-hand-button { justify-self: start; }
 .seat-top .player-detail-toggle { grid-row: 2; grid-column: 2; }
 .seat-bottom .player-identity { align-content: safe center; grid-column: 1; grid-row: 1; }
-.player-seat.is-expanded .player-heading { max-width: 100%; }
-.player-seat.is-expanded .player-name-block strong { max-width: 100%; }
 .seat-bottom .player-detail-toggle { grid-column: 3; grid-row: 1; align-self: start; }
 .seat-bottom .compact-hand-count { @apply hidden; }
 .seat-bottom .player-statuses { @apply mt-1; }
@@ -1189,9 +1176,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 .board-center { @apply relative grid size-full min-h-0 min-w-0 place-items-center; }
 .action-dock-slot { @apply relative min-h-0 min-w-0 overflow-hidden; }
 .action-dock-slot.controls-hidden { pointer-events: none; }
-.formation-field { @apply relative isolate grid size-full min-h-0 min-w-0 text-center; grid-template-rows: auto auto; align-content: end; padding: 10px 12px 16px; color: #f5f3e7; background: radial-gradient(ellipse at 50% 96%, rgba(9,16,13,.32), transparent 62%); }
-.formation-field-heading { @apply relative z-1 flex flex-wrap items-center justify-center gap-2 px-2; }
-.formation-field-label { color: #f5e6b8; font-size: 14px; font-weight: 700; letter-spacing: .12em; text-shadow: 0 2px 8px color-mix(in srgb, var(--app-canvas) 62%, transparent); }
+.formation-field { @apply relative isolate grid size-full min-h-0 min-w-0 text-center; align-content: end; padding: 10px 12px 16px; color: #f5f3e7; background: radial-gradient(ellipse at 50% 96%, rgba(9,16,13,.32), transparent 62%); }
 .previous-formation { @apply relative z-1 grid min-h-0 content-end justify-items-center gap-2; grid-template-rows: auto auto auto; text-shadow: 0 2px 8px rgba(0,0,0,.72); }
 .previous-formation.is-empty { @apply content-center; grid-template-rows: auto; }
 .previous-formation small { color: #eeeee3; font-size: 13px; }
@@ -1273,13 +1258,13 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 
 @media (min-width: 901px) and (max-width: 1199px) {
   .battlefield.personal-deck:not(.four-player) .seat-top {
-    --player-identity-width: 68px;
+    /* 優先留給五張牌背、個人棄牌和詳情按鈕，剩餘寬度用來顯示姓名。 */
+    --player-identity-width: clamp(68px, 100% - 180px, 110px);
     padding-inline: 6px;
     column-gap: 4px;
   }
-  .battlefield.personal-deck:not(.four-player) .seat-top .avatar { display: none; }
+  .battlefield.personal-deck:not(.four-player) .seat-top .player-heading { flex-wrap: wrap; gap: 0 2px; }
   .battlefield.personal-deck:not(.four-player) .seat-top .player-detail-toggle { padding-inline: 5px; }
-  .battlefield.personal-deck:not(.four-player) .seat-top .seat-discard-control :deep(.discard-pile-label) { max-width: 40px; font-size: 8px; }
 }
 
 @media (max-width: 900px) {
@@ -1291,37 +1276,22 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
 }
 
 @media (min-width: 601px) {
-  .seat-top.is-expanded .player-identity { gap: 2px 6px; }
-  .seat-top.is-expanded .avatar { width: 28px; height: 28px; }
-  .seat-top.is-expanded .player-name-block { line-height: 1.2; }
-  .seat-top.is-expanded .player-name-block strong { font-size: 14px; }
-  .seat-top.is-expanded :is(.profession-badge, .turn-status, .response-status) { padding: 2px 6px; font-size: 10px; }
+  .seat-top .player-identity { align-content: start; gap: 2px 5px; }
+  .seat-top .player-heading { gap: 5px; }
+  .seat-top .player-heading strong { font-size: 14px; line-height: 18px; }
+  .seat-top :is(.profession-badge, .response-status) { padding: 2px 5px; font-size: 10px; line-height: 14px; }
   .seat-top.is-expanded .player-expanded-summary { font-size: 10px; line-height: 12px; }
-  /* 上排座位的姓名與隊伍並列，讓精靈在捲動玩家資訊前就能看到。 */
-  .seat-top .player-identity:has(.player-spirit) {
-    align-content: start;
-    row-gap: 2px;
-    .player-heading { width: 100%; gap: 5px; }
-    .avatar { width: 18px; height: 18px; font-size: 11px; }
-    .player-name-block { display: flex; align-items: center; gap: 5px; }
-    .player-name-block strong { font-size: 14px; line-height: 18px; }
-    .team-label { flex: none; }
-  }
-  .seat-top:not(.is-expanded):has(.player-spirit) {
+  .seat-top:not(.is-expanded) {
     padding-block: 8px;
-    .player-identity { column-gap: 4px; }
-    .player-spirit { flex: 1 1 45%; }
-    .profession-prefix { display: none; }
-    .profession-badge { max-width: 48%; padding: 2px 4px; font-size: 10px; line-height: 14px; }
+    .player-spirit { flex: 1 1 45%; max-width: max-content; }
+    .player-spirit + .profession-badge { max-width: 48%; }
   }
 }
 
 @media (min-width: 601px) and (max-width: 1199px) {
-  .four-player:has(.seat-top .player-spirit) .seat-top:not(.is-expanded) {
+  .four-player .seat-top:not(.is-expanded) {
     padding-inline: 6px;
     column-gap: 3px;
-    .avatar { display: none; }
-    .seat-discard-control :deep(.discard-pile-label) { max-width: 52px; font-size: 9px; line-height: 11px; }
     .player-detail-toggle, .compact-hand-button { padding-inline: 4px; }
     .compact-hand-count { white-space: nowrap; font-size: 10px; }
   }
@@ -1337,7 +1307,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .turn-number { font-size: 10px; }
   .turn-phase { font-size: 9px; }
   .environment-chip { top: 0; right: 0; gap: 0; width: 26px; height: 26px; justify-content: center; padding: 0; overflow: hidden; font-size: 0; }
-  .environment-chip i { width: 20px; height: 20px; font-size: 9px; }
+  .environment-chip i { @apply grid size-5 place-items-center rounded-full not-italic; font-size: 9px; background: color-mix(in srgb, var(--battle-accent) 22%, transparent); color: var(--battle-accent); }
   .team-hp-strip { gap: 6px; }
   .team-hp-card { gap: 5px; padding: 5px 7px; border-radius: 10px; }
   .team-hp-label { font-size: 10px; }
@@ -1348,25 +1318,20 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .seat-top { grid-template-rows: minmax(0, 1fr) auto; gap: 2px; }
   .seat-top.is-expanded { column-gap: 5px; }
   .seat-top .player-identity { gap: 2px 5px; }
-  .seat-top .avatar { display: none; }
-  .seat-top .player-heading { width: 100%; gap: 4px; }
-  .seat-top .player-name-block { display: flex; align-items: baseline; gap: 4px; }
-  .seat-top .player-name-block strong { max-width: 100%; font-size: 10px; }
+  .player-heading { gap: 4px; }
+  .seat-top .player-heading strong { font-size: 10px; }
   .seat-top .team-label { font-size: 7px; }
-  .seat-top .profession-badge, .seat-top .effect-summary, .seat-top .counter-badge, .seat-top .shield-badge, .seat-top .turn-status, .seat-top .response-status { padding: 2px 4px; font-size: 7px; }
+  .seat-top .profession-badge, .seat-top .effect-summary, .seat-top .counter-badge, .seat-top .shield-badge, .seat-top .response-status { padding: 2px 4px; font-size: 7px; }
   .seat-top .compact-hand-count { font-size: 8px; }
   .seat-hand-backs { height: 30px; padding-inline: 5px; }
   .seat-hand-backs img { flex-basis: 18px; width: 18px; height: 27px; }
   .player-expanded-summary { gap: 0 5px; font-size: 8px; line-height: 12px; }
   .player-detail-toggle, .compact-hand-button { min-height: 22px; padding: 0 6px; font-size: 8px; }
   .seat-bottom { gap: 5px; }
-  .seat-discard-control :deep(.discard-pile-label) { max-width: 38px; font-size: 7px; }
-  .seat-bottom .player-heading { align-items: flex-start; gap: 4px; }
-  .seat-bottom .player-heading .avatar { width: 24px; height: 24px; font-size: 10px; }
-  .seat-bottom .player-name-block strong { max-width: 70px; font-size: 12px; }
+  .seat-bottom .player-heading strong { font-size: 12px; }
   .seat-bottom .team-label { font-size: 7px; }
   .seat-bottom .player-identity { gap: 3px; }
-  .seat-bottom .profession-badge, .seat-bottom .effect-summary, .seat-bottom .counter-badge, .seat-bottom .shield-badge, .seat-bottom .turn-status, .seat-bottom .response-status { padding: 2px 4px; font-size: 7px; }
+  .seat-bottom .profession-badge, .seat-bottom .effect-summary, .seat-bottom .counter-badge, .seat-bottom .shield-badge, .seat-bottom .response-status { padding: 2px 4px; font-size: 7px; }
   .seat-bottom .seat-hand { gap: 3px; padding: 16px 5px 8px; }
   .seat-bottom .seat-hand :deep(.playing-card) { width: clamp(36px, 12vw, 52px); min-width: 32px; }
   .shared-discard-dock { top: 4px; left: -4px; }
@@ -1375,7 +1340,7 @@ function phaseLabel(value: string) { return { TurnStart: '回合開始', ActiveE
   .previous-formation { min-height: 46px; }
   .formation-cards { min-height: 30px; }
   .formation-cards :deep(.formation-card) { width: clamp(30px, 9vw, 42px); }
-  .formation-field-label, .previous-formation small, .previous-formation p { font-size: 10px; }
+  .previous-formation small, .previous-formation p { font-size: 10px; }
   .previous-formation strong { font-size: 12px; }
   .center-stack { grid-template-rows: minmax(76px, .55fr) minmax(0, .95fr); gap: 5px; }
   .player-detail-facts { grid-template-columns: 1fr 1fr; gap: 10px 14px; }

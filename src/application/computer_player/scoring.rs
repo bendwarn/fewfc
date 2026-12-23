@@ -77,7 +77,8 @@ pub(super) struct Scoring<'a, F> {
     card_def: F,
     formations: OnceCell<FormationRegistry>,
     incoming_attacks: OnceCell<Vec<i32>>,
-    profession_assets: RefCell<HashMap<ProfessionId, position::ProfessionAssets>>,
+    profession_assets: RefCell<HashMap<ProfessionId, std::rc::Rc<position::ProfessionAssets>>>,
+    matcher: OnceCell<crate::rules::FormationMatcher<'static>>,
     belief: OnceCell<Option<Belief>>,
     posterior_hands: RefCell<HashMap<PlayerId, Vec<hand::HandComposition>>>,
 }
@@ -119,6 +120,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             formations: OnceCell::new(),
             incoming_attacks: OnceCell::new(),
             profession_assets: RefCell::new(HashMap::new()),
+            matcher: OnceCell::new(),
             belief: OnceCell::new(),
             posterior_hands: RefCell::new(HashMap::new()),
         }
@@ -623,6 +625,9 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                     .as_ref()
                     .map_or(0, |previous| match previous.formation_id.as_deref() {
                         Some("empty-city") => 0,
+                        Some("five-elements-cycle") if &previous.player == self.previous => {
+                            self.cycle_value()
+                        }
                         Some(_) | None => 25,
                     })
             }
@@ -654,6 +659,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 };
                 self.recovery(amount)
             }
+            ReturnTeamHp if formation == "five-elements-cycle" => self.cycle_value(),
             ReturnTeamHp => self.recovery(20),
             ReduceShield if formation == crate::rules::confluence::VOID_BARRIER => {
                 let shields = self.view.shields.iter().filter(|shield| shield.value > 0);
@@ -684,17 +690,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 };
                 self.shield_change(self.player, self.shield(self.player), after)
             }
-            SwapTeamHp if self.team_guarded(self.team) || self.team_guarded(self.opponent) => 0,
-            SwapTeamHp => {
-                let difference = self.hp(self.opponent) - self.hp(self.team);
-                if difference >= 0 {
-                    self.health_change(self.team, difference)
-                        + self.health_loss(self.opponent, difference)
-                } else {
-                    -self.health_loss(self.team, -difference)
-                        - self.health_change(self.opponent, -difference)
-                }
-            }
+            SwapTeamHp => self.cycle_value(),
             SummonSpirit => match formation {
                 crate::rules::dark::EVIL_SPIRIT_SUMMONING => {
                     self.summon_or_charge_value(SpiritKind::Evil)
@@ -1575,6 +1571,18 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             0
         };
         aura + draw
+    }
+
+    fn cycle_value(&self) -> i32 {
+        if self.team_guarded(self.team) || self.team_guarded(self.opponent) {
+            return 0;
+        }
+        let gain = self.hp(self.opponent) - self.hp(self.team);
+        if gain >= 0 {
+            self.health_change(self.team, gain) + self.health_loss(self.opponent, gain)
+        } else {
+            -self.health_loss(self.team, -gain) - self.health_change(self.opponent, -gain)
+        }
     }
 
     fn recovery(&self, amount: i32) -> i32 {

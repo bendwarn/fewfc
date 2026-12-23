@@ -594,7 +594,7 @@ fn choice_answers<'a>(
 }
 
 // Chaos 送回牌堆頂時順序會改變後續抽牌，因此兩種順序各是一個命令。
-fn card_selections(
+pub(super) fn card_selections(
     cards: &[CardInstanceId],
     minimum: usize,
     maximum: usize,

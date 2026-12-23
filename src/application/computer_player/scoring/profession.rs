@@ -1,6 +1,8 @@
 use super::{Scoring, hand::HandComposition};
-use crate::domain::{CardInstanceId, Element, JianghuStateKind, PlayerId, ProfessionId};
-use crate::rules::{dual, hero, jianghu, profession};
+use crate::domain::{
+    CardInstanceId, Command, Element, JianghuStateKind, PlayerId, ProfessionId, SpiritKind,
+};
+use crate::rules::{FormationDef, dark, dual, hero, jianghu, profession};
 
 impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
     pub(super) fn profession_of(&self, owner: &PlayerId) -> Option<&ProfessionId> {
@@ -31,11 +33,198 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         let turns = self.poison_turns(self.next);
         let poison_change = self.poison_pressure_from(self.next, turns, Some(profession))
             - self.poison_pressure_from(self.next, turns, prior);
-        self.profession_value_with_hand(self.player, profession, &kept)
+        let transform = self
+            .transformation(profession, paid)
+            .map_or(0, |(kind, power)| self.spirit_replacement(kind, power));
+        self.profession_value_with_hand(self.player, profession, &kept) + transform
             - previous_value
             - self.side(self.next) * poison_change
-            + self.school_hand_value(Some(profession), &kept)
-            - self.school_hand_value(prior, &kept)
+            + self.profession_hand_value(self.player, Some(profession), &kept)
+            - self.profession_hand_value(self.player, prior, &kept)
+    }
+
+    fn transformation(
+        &self,
+        id: &ProfessionId,
+        paid: &[CardInstanceId],
+    ) -> Option<(SpiritKind, u32)> {
+        if id.as_str() != dark::DEMON_SPIRIT_MASTER_ID {
+            return None;
+        }
+        let spirit = self
+            .view
+            .spirits
+            .iter()
+            .find(|s| &s.player == self.player)?;
+        let level = self.effective_level_sum(&[*paid.first()?]);
+        Some((dark::transformed_spirit(level as u32)?, spirit.power))
+    }
+
+    // 上家有機會交換生命時，風行者能留下土牌於下一回合用幻化換回來。
+    fn cycle_reply(&self, owner: &PlayerId, hand: &[CardInstanceId], confirmed_only: bool) -> i32 {
+        let previous = self.previous_before(owner);
+        let lead = self.hp(self.team_of(owner)) - self.hp(self.team_of(previous));
+        if lead <= 0
+            || self.status_on(previous, "CannotAct")
+            || (self.view.environment == Some(Element::Wood)
+                && self
+                    .view
+                    .enabled_rule_modules
+                    .iter()
+                    .any(|m| m.as_str() == crate::domain::FIVE_DIRECTIONS_LEGEND_MODULE_ID))
+            || hand.len() < 2
+            || hand
+                .iter()
+                .filter(|&&c| (self.card_def)(c).0 == Element::Earth)
+                .count()
+                != 1
+        {
+            return 0;
+        }
+        let proficient = hero::profession_has_ability(
+            &self.view.enabled_rule_modules,
+            self.profession_of(previous),
+            hero::ProfessionAbility::FiveElementsCycleProficiency,
+        ) && !self.status_on(previous, crate::rules::pouch::LURE_PLAYER_STATUS);
+        let required = if proficient { 4 } else { 5 };
+        let (known, unknown) = self.visible_hand(previous);
+        let distinct = super::hand::ELEMENTS
+            .into_iter()
+            .filter(|&e| known.iter().any(|&card| (self.card_def)(card).0 == e))
+            .count() as i32;
+        if distinct + unknown < required || (confirmed_only && distinct < required) {
+            return 0;
+        }
+        if distinct >= required {
+            lead.min(60)
+        } else {
+            lead.min(60) / 4
+        }
+    }
+
+    pub(in crate::application::computer_player) fn targeted_change(
+        &self,
+        command: &Command,
+    ) -> bool {
+        let Command::ChangeProfession {
+            profession, cards, ..
+        } = command
+        else {
+            return false;
+        };
+        match profession.as_str() {
+            hero::WINDWALKER_ID => {
+                let mut kept = self.visible_hand(self.player).0;
+                kept.retain(|c| !cards.contains(c));
+                self.cycle_reply(self.player, &kept, true) > 0
+            }
+            dark::DEMON_SPIRIT_MASTER_ID => {
+                matches!(
+                    self.transformation(profession, cards),
+                    Some((SpiritKind::Death, _))
+                ) && self.shared_fate_threat(self.player)
+                    && !self
+                        .view
+                        .spirits
+                        .iter()
+                        .any(|s| &s.player == self.player && s.spirit == SpiritKind::Death)
+            }
+            hero::WARRIOR_ID => self.profession_defence(self.player, hero::WARRIOR_ID) > 0,
+            _ => false,
+        }
+    }
+
+    pub(super) fn profession_hand_value(
+        &self,
+        owner: &PlayerId,
+        id: Option<&ProfessionId>,
+        hand: &[CardInstanceId],
+    ) -> i32 {
+        let Some(id) = id else { return 0 };
+        let school = self.school_hand_value(Some(id), hand);
+        let assets = self.assets_for(id);
+        // 轉職、選擇留牌與搜尋終點共用同一筆配牌價值。
+        let ready = self.can_form(owner, hand, assets.formations.iter());
+        school.max(6 * i32::from(ready))
+    }
+
+    // 同命不會因一般攻擊傷害而觸發。只對可見牌能湊出的扣血效果給予反制優先權。
+    pub(super) fn shared_fate_threat(&self, owner: &PlayerId) -> bool {
+        let team = self.team_of(owner);
+        if self.team_of(self.next_after(owner)) == team {
+            return false;
+        }
+        self.view.turn_order.iter().any(|source| {
+            if self.team_of(source) == team
+                || self.status_on(source, "CannotAct")
+                || self.status_on(source, crate::rules::pouch::LURE_PLAYER_STATUS)
+            {
+                return false;
+            }
+            let known = self.visible_hand(source).0;
+            if known.is_empty() {
+                return false;
+            }
+            let assets = self.profession_of(source).map(|id| self.assets_for(id));
+            let threats = assets.iter().flat_map(|a| &a.formations).filter(|f| {
+                let target = match f.id.as_str() {
+                    dark::AFTERIMAGE_SLASH
+                    | dark::BERSERK_AFTERIMAGE_SLASH
+                    | "shadow-assault"
+                    | "instant-shadow-death" => self.previous_before(source),
+                    dark::DARK_RADIANCE
+                    | dark::DARK_CHAOS
+                    | dark::DARK_CYCLE
+                    | "holy-wind"
+                    | dual::BIND
+                    | jianghu::THOUSAND_POISON_HAND => self.next_after(source),
+                    _ => return false,
+                };
+                self.team_of(target) == team
+                    && !self.state.is_some_and(|s| {
+                        crate::rules::environment_makes_formation_ineffective(s, &f.id)
+                    })
+            });
+            let severing = self.view.environment.and_then(|_| {
+                self.formation_registry()
+                    .formation("void-meridian-severing")
+            });
+            self.can_form(source, &known, threats.chain(severing))
+        })
+    }
+
+    fn can_form<'a>(
+        &self,
+        owner: &PlayerId,
+        hand: &[CardInstanceId],
+        formations: impl Iterator<Item = &'a FormationDef> + Clone,
+    ) -> bool {
+        if hand.is_empty() || formations.clone().next().is_none() {
+            return false;
+        }
+        let matcher = self
+            .matcher
+            .get_or_init(crate::rules::base_formation_matcher);
+        let residual = self
+            .state
+            .and_then(|s| crate::rules::confluence::residual_card_facts(s, owner));
+        super::super::commands::card_selections(hand, 1, hand.len().min(5), false)
+            .iter()
+            .any(|selection| {
+                let facts = selection
+                    .iter()
+                    .map(|&card| {
+                        let (element, level) = (self.card_def)(card);
+                        crate::rules::SubmittedCardFacts {
+                            element,
+                            level: crate::domain::EffectiveCardLevel::new(level as u32),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                formations
+                    .clone()
+                    .any(|formation| matcher.matches_formation(formation, residual, &facts))
+            })
     }
 
     pub(super) fn profession_opportunity(
@@ -247,6 +436,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                 )
             }
             hero::WINDWALKER_ID if rival_ahead && counter => {
+                let reply = self.cycle_reply(owner, hand, false);
                 let chip = cards
                     .iter()
                     .filter(|&&(_, level)| level + 4 <= 15)
@@ -255,8 +445,9 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                     })
                     .max()
                     .unwrap_or(0);
-                chip.min(15) * 2
+                reply.max(chip.min(15) * 2)
             }
+            hero::WINDWALKER_ID if rival_ahead => self.cycle_reply(owner, hand, false),
             hero::IMMORTAL_ID if rival_ahead => {
                 let pool = self.profession_draw_pool(owner, draws);
                 let same_level = |level, density| {
@@ -451,6 +642,74 @@ fn filling_chance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profession_hand_uses_registered_patterns_after_payment() {
+        use crate::application::computer_player::Decision;
+        use crate::domain::{GameSetup, GameState, RuleVersion};
+        use crate::public_view::{Viewer, state_for};
+        use crate::rules::{OfficialRules, confluence};
+        use Element::*;
+
+        let actor = PlayerId::new("p1");
+        for version in [RuleVersion::V5_16, RuleVersion::V5_17, RuleVersion::Test] {
+            let mut setup = GameSetup::two_player(actor.clone(), PlayerId::new("p2"), 200);
+            setup.rule_version = version;
+            setup.enabled_rule_modules = OfficialRules::new()
+                .resolve_version_modules(version, None)
+                .unwrap();
+            for (id, faces, keep, split) in [
+                // 暗黑光芒的四張牌合計恰為十級。付掉火２便無法成陣。
+                (
+                    dark::DARK_WALKER_ID,
+                    vec![(Metal, 3), (Metal, 3), (Water, 2), (Fire, 2), (Wood, 1)],
+                    vec![5],
+                    vec![4],
+                ),
+                // 晴風士兩種付牌都連號，但只有付３４會留下另一組連號。
+                (
+                    confluence::CLEAR_WIND_ADEPT_ID,
+                    vec![(Wood, 1), (Metal, 2), (Wood, 3), (Fire, 4)],
+                    vec![3, 4],
+                    vec![2, 3],
+                ),
+            ] {
+                let mut game = GameState::from_setup(&setup);
+                let job = ProfessionId::new(id);
+                let cards = (1..=faces.len() as u64)
+                    .map(CardInstanceId::new)
+                    .collect::<Vec<_>>();
+                *game.hand_mut(&actor).unwrap() = cards.clone();
+                let decision = Decision {
+                    player: actor.clone(),
+                    view: state_for(&game, Viewer::Player(actor.clone())),
+                    candidates: vec![],
+                };
+                let scoring = Scoring::new(&decision, |card| faces[card.as_u64() as usize - 1]);
+                let evaluate = |cost: Vec<u64>| {
+                    let paid = cost
+                        .into_iter()
+                        .map(CardInstanceId::new)
+                        .collect::<Vec<_>>();
+                    let kept = cards
+                        .iter()
+                        .copied()
+                        .filter(|c| !paid.contains(c))
+                        .collect::<Vec<_>>();
+                    (
+                        scoring.profession_change_value(&job, &paid),
+                        scoring.profession_hand_value(&actor, Some(&job), &kept),
+                    )
+                };
+                let (better, ready) = evaluate(keep);
+                let (worse, broken) = evaluate(split);
+                assert!(
+                    better > worse && ready > 0 && broken == 0,
+                    "{version:?} {id} {better} {worse} {ready} {broken}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn profession_draw_forecast_does_not_draw_the_same_card_twice() {

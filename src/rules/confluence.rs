@@ -170,7 +170,14 @@ pub(crate) fn formation_action_detail_consequences(id: &str) -> Option<Vec<RuleC
 }
 
 pub(crate) fn is_profession_formation(id: &str) -> bool {
-    id.starts_with("confluence:") && formation_specs().iter().any(|spec| spec.formation.id == id)
+    static IDS: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(|| {
+            formation_specs()
+                .into_iter()
+                .map(|spec| spec.formation.id)
+                .collect()
+        });
+    id.starts_with("confluence:") && IDS.contains(id)
 }
 
 pub(crate) fn can_use_profession_formation(
@@ -295,14 +302,14 @@ pub(crate) fn formation_role_options(
     .collect()
 }
 
-pub(crate) fn profession_formation_summaries(
+pub(crate) fn profession_formations(
     modules: &[RuleModuleId],
     profession: &ProfessionId,
-) -> Vec<(String, String)> {
+) -> Vec<FormationDef> {
     formation_specs()
         .into_iter()
         .filter(|spec| can_use_profession_formation(modules, Some(profession), &spec.formation.id))
-        .map(|spec| (spec.formation.name, spec.formation.rule_text))
+        .map(|spec| spec.formation)
         .collect()
 }
 

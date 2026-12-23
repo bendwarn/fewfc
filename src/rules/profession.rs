@@ -225,27 +225,38 @@ pub(crate) fn profession_formation_summaries(
     enabled_modules: &[RuleModuleId],
     id: &ProfessionId,
 ) -> Vec<(String, String)> {
-    let mut summaries = crate::rules::hero::profession_formation_summaries(enabled_modules, id);
-    summaries.extend(crate::rules::jianghu::profession_formation_summaries(
+    profession_formations(version, enabled_modules, id)
+        .into_iter()
+        .map(|formation| (formation.name, formation.rule_text))
+        .collect()
+}
+
+pub(crate) fn profession_formations(
+    version: crate::domain::RuleVersion,
+    enabled_modules: &[RuleModuleId],
+    id: &ProfessionId,
+) -> Vec<super::FormationDef> {
+    let mut formations = crate::rules::hero::profession_formations(enabled_modules, id);
+    formations.extend(crate::rules::jianghu::profession_formations(
         version,
         enabled_modules,
         id,
     ));
-    summaries.extend(crate::rules::confluence::profession_formation_summaries(
+    formations.extend(crate::rules::confluence::profession_formations(
         enabled_modules,
         id,
     ));
-    summaries.extend(crate::rules::dark::profession_formation_summaries(
+    formations.extend(crate::rules::dark::profession_formations(
         enabled_modules,
         id,
     ));
-    summaries.extend(
+    formations.extend(
         super::dual::formation_specs()
             .into_iter()
             .filter(|f| super::dual::owner(&f.formation.id) == Some(id.as_str()))
-            .map(|f| (f.formation.name, f.formation.rule_text)),
+            .map(|f| f.formation),
     );
-    summaries
+    formations
 }
 
 pub(crate) fn inherits_from(
@@ -335,6 +346,31 @@ fn inherits_from_catalog(
 mod tests {
     use super::*;
     use crate::domain::RuleModuleId;
+
+    #[test]
+    fn profession_catalog_covers_all_granted_formations_for_hand_evaluation() {
+        use crate::domain::RuleVersion;
+        use crate::rules::{OfficialRules, official_formation_registry};
+        for version in [RuleVersion::V5_16, RuleVersion::V5_17, RuleVersion::Test] {
+            let modules = OfficialRules::new()
+                .resolve_version_modules(version, None)
+                .unwrap();
+            let registered = catalog_for_version(&modules, version)
+                .iter()
+                .flat_map(|entry| profession_formations(version, &modules, &entry.id))
+                .map(|formation| formation.id)
+                .collect::<HashSet<_>>();
+            for formation in official_formation_registry(version, &modules).formations() {
+                if is_profession_granted_formation(&formation.id) {
+                    assert!(
+                        registered.contains(&formation.id),
+                        "{version:?} 職業留牌評分缺少 {}",
+                        formation.id
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn disabled_modules_contribute_no_professions() {

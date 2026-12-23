@@ -423,7 +423,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         hand.material
             + alternatives
             + attack.max(recovery).max(hand.near_attack())
-            + self.school_hand_value(self.profession_of(owner), cards)
+            + self.profession_hand_value(owner, self.profession_of(owner), cards)
     }
 
     pub(super) fn unknown_hand_value(&self, unknown: usize) -> i32 {

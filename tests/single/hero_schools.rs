@@ -119,12 +119,22 @@ fn computer_can_choose_each_school_enabled_by_metal_water_and_earth_threes() {
                 .is_ok()
             );
         }
-        let choice = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
-        assert!(
-            matches!(&choice, Command::ChangeProfession { profession, .. }
-            if profession.as_str() == expected),
-            "{choice:?}"
-        );
+        // 明確武器威脅要保留卸勁。安全局面則在不同決策種子下確認每條路線都能入選。
+        let mut selected = std::collections::BTreeSet::new();
+        for turn in (11..=41).step_by(2) {
+            game.turn_number = turn;
+            let choice = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+            if let Command::ChangeProfession { profession, .. } = choice {
+                selected.insert(profession.as_str().to_owned());
+            }
+            if physical_threat || (selected.contains(expected) && selected.len() >= 2) {
+                break;
+            }
+        }
+        assert!(selected.contains(expected), "{environment:?} {selected:?}");
+        if !physical_threat {
+            assert!(selected.len() >= 2, "{selected:?}");
+        }
     }
 }
 

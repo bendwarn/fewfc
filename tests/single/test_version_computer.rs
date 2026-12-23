@@ -170,11 +170,6 @@ fn advances_to_each_test_profession_when_the_remaining_hand_supports_it() {
             vec![(Fire, 3), (Fire, 4), (Earth, 1), (Wood, 2)],
         ),
         (
-            "first-wanderer",
-            "jianghu:ink-seeker",
-            vec![(Earth, 3), (Earth, 3), (Wood, 5), (Wood, 5), (Metal, 3)],
-        ),
-        (
             "jianghu:ink-seeker",
             "jianghu:book-immortal",
             vec![(Fire, 5), (Fire, 5), (Earth, 5), (Metal, 1)],
@@ -189,6 +184,34 @@ fn advances_to_each_test_profession_when_the_remaining_hand_supports_it() {
             "{from}: {choice:?}"
         );
     }
+}
+
+#[test]
+fn ink_seeker_keeps_the_pair_for_book_immortal_when_other_routes_are_available() {
+    let mut game = state("first-wanderer");
+    let hand = deal(
+        &mut game,
+        &[(Earth, 3), (Earth, 3), (Wood, 5), (Wood, 5), (Metal, 3)],
+    );
+    for turn in (1..=31).step_by(2) {
+        game.turn_number = turn;
+        let choice = choose_command(&game, &p1()).unwrap();
+        if let Command::ChangeProfession {
+            profession, cards, ..
+        } = &choice
+            && profession.as_str() == "jianghu:ink-seeker"
+        {
+            // 付兩張土３，才能留兩張木５升書仙並以金３接凌風扇。
+            assert_eq!(cards, &hand[..2]);
+            apply(&mut game, choice);
+            assert_eq!(
+                game.profession_for(&p1()).unwrap().as_str(),
+                "jianghu:ink-seeker"
+            );
+            return;
+        }
+    }
+    panic!("尋墨客未入選");
 }
 
 #[test]

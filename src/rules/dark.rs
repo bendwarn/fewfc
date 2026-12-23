@@ -288,7 +288,14 @@ fn attack(
 }
 
 pub(crate) fn is_profession_formation(id: &str) -> bool {
-    id.starts_with("dark:") && formation_specs().iter().any(|spec| spec.formation.id == id)
+    static IDS: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(|| {
+            formation_specs()
+                .into_iter()
+                .map(|spec| spec.formation.id)
+                .collect()
+        });
+    id.starts_with("dark:") && IDS.contains(id)
 }
 
 pub(crate) fn can_use_profession_formation(
@@ -383,6 +390,14 @@ pub(crate) fn formation_matches(id: &str, cards: &[SubmittedCardFacts]) -> bool 
     }
 }
 
+pub(crate) fn transformed_spirit(level: u32) -> Option<SpiritKind> {
+    match level {
+        2 => Some(SpiritKind::Evil),
+        4 => Some(SpiritKind::Death),
+        _ => None,
+    }
+}
+
 pub(crate) fn profession_acquired_events(
     state: &GameState,
     player: &PlayerId,
@@ -398,11 +413,7 @@ pub(crate) fn profession_acquired_events(
     let target = cards
         .first()
         .and_then(|card| state.card_level_for(player, *card))
-        .and_then(|level| match level.value() {
-            2 => Some(SpiritKind::Evil),
-            4 => Some(SpiritKind::Death),
-            _ => None,
-        });
+        .and_then(|level| transformed_spirit(level.value()));
     target
         .map(|spirit| GameEvent::SpiritTransformed {
             player: player.clone(),
@@ -847,14 +858,14 @@ pub(crate) fn effective_ability_summaries(
         .collect()
 }
 
-pub(crate) fn profession_formation_summaries(
+pub(crate) fn profession_formations(
     modules: &[RuleModuleId],
     profession: &ProfessionId,
-) -> Vec<(String, String)> {
+) -> Vec<FormationDef> {
     formation_specs()
         .into_iter()
         .filter(|spec| can_use_profession_formation(modules, Some(profession), &spec.formation.id))
-        .map(|spec| (spec.formation.name, spec.formation.rule_text))
+        .map(|spec| spec.formation)
         .collect()
 }
 

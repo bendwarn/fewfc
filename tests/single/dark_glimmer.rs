@@ -959,3 +959,159 @@ fn dark_envoy_record(
     }
     (record, events)
 }
+
+#[test]
+fn computer_compares_one_payment_per_profession_and_keeps_a_formation() {
+    use fewfc::application::computer_player::analyze_record_candidate;
+    use fewfc::domain::RuleVersion;
+    for version in [RuleVersion::V5_16, RuleVersion::V5_17, RuleVersion::Test] {
+        let mut setup = game_setup(2);
+        setup.rule_version = version;
+        let opening = cards(
+            &GameState::from_setup(&setup),
+            &[
+                (Element::Metal, 1),
+                (Element::Water, 1),
+                (Element::Fire, 2),
+                (Element::Earth, 3),
+            ],
+        );
+        let game = play::start_with_cards(setup, &opening);
+        let player = PlayerId::new("p1");
+        let analysis = analyze_record_candidate(&game, &player).unwrap();
+        let branches = analysis.tactical_trace.unwrap().branches;
+        let mut jobs = std::collections::HashSet::new();
+        for branch in &branches {
+            if let Command::ChangeProfession { profession, .. } = &branch.command {
+                assert!(
+                    jobs.insert(profession.as_str()),
+                    "{version:?} {profession:?}"
+                );
+            }
+        }
+        assert!(
+            jobs.contains("dark:dark-walker")
+                && jobs.contains("first-wanderer")
+                && jobs.contains("windwalker"),
+            "{version:?} {jobs:?}"
+        );
+        assert!(
+            branches
+                .iter()
+                .any(|b| matches!(b.command, Command::PerformFormation { .. }))
+        );
+        assert_eq!(branches.iter().filter(|b| b.selected).count(), 1);
+        assert_eq!(
+            branches.iter().find(|b| b.selected).unwrap().command,
+            analysis.candidate.command
+        );
+        let mut reversed = game.state().clone();
+        reversed.deck.reverse();
+        assert_eq!(
+            fewfc::application::computer_player::choose_command(&reversed, &player).unwrap(),
+            analysis.candidate.command
+        );
+    }
+}
+
+#[test]
+fn computer_prioritizes_metamorphosis_when_the_previous_player_can_swap_hp() {
+    use Element::*;
+    let mut game = state(2);
+    let p1 = PlayerId::new("p1");
+    let hand = cards(&game, &[(Earth, 4), (Earth, 1), (Metal, 1), (Wood, 3)]);
+    let other = cards(
+        &game,
+        &[(Earth, 2), (Metal, 2), (Wood, 2), (Fire, 2), (Water, 2)],
+    );
+    game.deck = game
+        .card_instances
+        .iter()
+        .map(|entry| entry.instance)
+        .filter(|card| !hand.contains(card) && !other.contains(card))
+        .collect();
+    game.exposed_foreign_cards = other.clone();
+    set_hand(&mut game, "p1", hand.clone());
+    set_hand(&mut game, "p2", other.clone());
+    game.hp[1].hp = 90;
+    let cmd = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+    assert!(
+        matches!(&cmd, Command::ChangeProfession {profession, cards, ..}
+        if profession.as_str() == "windwalker" && cards == &[hand[0]]),
+        "{cmd:?}"
+    );
+
+    // 上家果真施展五行輪迴後，留下的土１與任意牌足以換回生命。
+    let mut reply = state(2);
+    reply.turn_number = 3;
+    reply.hp[0].hp = 90;
+    let original = reply.hp[1].hp;
+    set_profession(&mut reply, "p1", "windwalker");
+    set_hand(&mut reply, "p1", hand[1..].to_vec());
+    reply.last_formation_by_player.insert(
+        PlayerId::new("p2"),
+        fewfc::domain::LastFormationUse {
+            formation_id: "five-elements-cycle".into(),
+            resolved_effect_id: "five-elements-cycle".into(),
+            used_cards: other,
+            resolved_turn: 2,
+        },
+    );
+    let cmd = fewfc::application::computer_player::choose_command(&reply, &p1).unwrap();
+    assert!(
+        matches!(&cmd, Command::PerformFormation { formation_id, .. } if formation_id == "metamorphosis"),
+        "{cmd:?}"
+    );
+    for event in handle_command(&reply, cmd).unwrap() {
+        apply_event(&mut reply, &event);
+    }
+    assert_eq!((reply.hp[0].hp, reply.hp[1].hp), (original, 90));
+}
+
+#[test]
+fn computer_prioritizes_shared_fate_against_afterimage_but_not_ordinary_attacks() {
+    use Element::*;
+    let mut game = state(2);
+    let p1 = PlayerId::new("p1");
+    let hand = cards(&game, &[(Metal, 4), (Fire, 4), (Earth, 1), (Wood, 1)]);
+    let other = cards(&game, &[(Earth, 2), (Fire, 5)]);
+    game.deck = game
+        .card_instances
+        .iter()
+        .map(|entry| entry.instance)
+        .filter(|card| !hand.contains(card) && !other.contains(card))
+        .collect();
+    game.exposed_foreign_cards = other.clone();
+    set_hand(&mut game, "p1", hand.clone());
+    set_hand(&mut game, "p2", other);
+    game.spirits.push(PlayerSpirit {
+        player: p1.clone(),
+        spirit: SpiritKind::Water,
+        power: 1,
+    });
+    // 同樣的牌，影戰士可以用殘影斬額外扣血，一般攻擊則不會觸發同命。
+    let value = |game: &GameState| {
+        use fewfc::application::computer_player::{decision_for, score};
+        let decision = decision_for(game, &p1).unwrap();
+        let change = decision.candidates.iter().find(|c| matches!(&c.command,
+            Command::ChangeProfession {profession, cards, ..} if profession.as_str() == "dark:demon-spirit-master" && cards == &hand[..2])).unwrap();
+        score(&decision, change, |card| {
+            let face = game.card_def(card).unwrap();
+            (face.element, face.level.value() as i32)
+        })
+    };
+    let ordinary = value(&game);
+    set_profession(&mut game, "p2", "dark:shadow-warrior");
+    assert!(value(&game) > ordinary);
+    let mut concealed = game.clone();
+    concealed.exposed_foreign_cards.clear();
+    let hidden = value(&concealed);
+    concealed.professions.clear();
+    assert_eq!(value(&concealed), hidden);
+    let cmd = fewfc::application::computer_player::choose_command(&game, &p1).unwrap();
+    assert!(
+        matches!(&cmd, Command::ChangeProfession {profession, cards, ..}
+        if profession.as_str() == "dark:demon-spirit-master" && cards == &hand[..2]),
+        "{cmd:?}"
+    );
+}

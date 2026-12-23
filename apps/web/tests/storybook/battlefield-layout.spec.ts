@@ -380,6 +380,29 @@ test('手機戰場可展開導覽，點擊外側收起時牌桌位置保持不�
 const phoneBattle = `/iframe.html?id=${encodeURIComponent('頁面-正式房間--mobile-battle')}&viewMode=story`
 const battleWithStatus = `/iframe.html?id=${encodeURIComponent('頁面-正式房間--mobile-battle-status')}&viewMode=story`
 
+test('桌面座位只顯示一次姓名與回合資訊，棄牌仍可辨識所屬玩家', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 720 })
+  await page.goto(battleWithStatus)
+  const own = page.locator('.seat-bottom')
+  await expect(own).toHaveAccessibleName('YunShan，我方，回合玩家')
+  await expect(own.locator('.team-label')).toHaveCount(0)
+  await expect(own.locator('.player-identity')).not.toContainText(/回合中|職業・/)
+  await expect(page.locator('.turn-capsule')).toContainText('你的回合')
+  await expect(page.locator('.seat-top .team-label')).toHaveText(['對方', '我方', '對方'])
+  await expect(page.locator('.seat-top .player-heading svg')).toHaveCount(3)
+  await expect(page.locator('.player-seat .discard-ribbon')).toHaveText(Array(4).fill('棄牌 1'))
+  await expect(page.locator('.player-seat .discard-pile-label, .player-seat .avatar')).toHaveCount(0)
+  const names = page.locator('.player-heading strong')
+  await expect(names).toHaveCount(4)
+  expect(await names.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))).toBe(true)
+  const pile = page.getByRole('button', { name: /查看溫映星（電腦）的棄牌詳情/ })
+  await pile.click()
+  const dialog = page.getByRole('dialog', { name: /溫映星（電腦）目前棄牌 1/ })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '關閉詳情' }).click()
+  await expect(pile).toBeFocused()
+})
+
 test('手機有無星辰時，兩隊血量數字都在各自區塊的正中央', async ({ page }) => {
   for (const story of [phoneBattle, battleWithStatus]) {
     await page.setViewportSize({ width: 393, height: 694 })
