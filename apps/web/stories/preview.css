@@ -1,0 +1,11 @@
+:root {
+  --musea-preview-padding: 0px;
+}
+
+body {
+  font-family: var(--font-sans);
+  margin: 0;
+  padding: 0;
+  background: var(--app-canvas);
+  color: var(--app-text);
+}

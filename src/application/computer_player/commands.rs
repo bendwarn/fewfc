@@ -229,7 +229,7 @@ fn decide(
         let mut candidates = Vec::new();
         let mut selections = card_selections(&cards, 0, cards.len(), false);
         if rollout {
-            prioritize_rollout_selections(state, &mut selections);
+            prioritize_rollout_selections(state, player, &mut selections);
         }
         for offers in check(OfficialRules::new().playable_action_sets(state, player, &selections))?
         {
@@ -253,7 +253,11 @@ fn decide(
     })
 }
 
-fn prioritize_rollout_selections(state: &GameState, selections: &mut Vec<Vec<CardInstanceId>>) {
+fn prioritize_rollout_selections(
+    state: &GameState,
+    player: &PlayerId,
+    selections: &mut Vec<Vec<CardInstanceId>>,
+) {
     // 每種張數都保留代表組合，先考慮有同五行、同級或相生潛力的選牌。
     let worth = |cards: &[CardInstanceId]| {
         let defs = cards
@@ -285,6 +289,20 @@ fn prioritize_rollout_selections(state: &GameState, selections: &mut Vec<Vec<Car
         score
     };
     selections.sort_by_cached_key(|cards| (cards.len(), std::cmp::Reverse(worth(cards))));
+    // 對方有雙精靈時另留一組三張同級牌，避免高點數的普通攻擊擠掉碎靈的反擊機會。
+    let mut keep_shattering = state.spirits.len() >= 2
+        && state
+            .players
+            .iter()
+            .find(|seat| &seat.id == player)
+            .is_some_and(|actor| {
+                state
+                    .players
+                    .iter()
+                    .filter(|seat| seat.team != actor.team && state.spirit_for(&seat.id).is_some())
+                    .nth(1)
+                    .is_some()
+            });
     let mut previous = None;
     let mut count = 0;
     selections.retain(|cards| {
@@ -293,6 +311,16 @@ fn prioritize_rollout_selections(state: &GameState, selections: &mut Vec<Vec<Car
             count = 0;
         }
         count += 1;
+        if keep_shattering
+            && cards.len() == 3
+            && let Some(level) = state.card_level_for(player, cards[0])
+            && cards[1..]
+                .iter()
+                .all(|&c| state.card_level_for(player, c) == Some(level))
+        {
+            keep_shattering = false;
+            return true;
+        }
         cards.len() <= 1 || count <= 1 + usize::from(cards.len() == 2)
     });
 }
@@ -639,4 +667,74 @@ pub(super) fn card_selections(
         &mut selections,
     );
     selections
+}
+
+#[cfg(test)]
+#[test]
+fn rollout_keeps_a_low_level_shattering_answer_to_two_enemy_spirits() {
+    use crate::domain::{
+        Element::*, FIVE_DIRECTIONS_LEGEND_MODULE_ID, GameSetup, HERO_SCHOOLS_MODULE_ID, Phase,
+        PlayerSpirit, RuleModuleId, SPIRIT_MODULE_ID, STAR_MODULE_ID, SpiritKind, TeamId,
+    };
+
+    let [p1, p2, p3, p4] = ["p1", "p2", "p3", "p4"].map(PlayerId::new);
+    let seats = GameSetup::team_mode(
+        TeamId::new("a"),
+        vec![p1.clone(), p3],
+        TeamId::new("b"),
+        vec![p2.clone(), p4.clone()],
+        100,
+    );
+    let setup = OfficialRules::new()
+        .configure_game(
+            seats.players,
+            seats.turn_order,
+            [
+                STAR_MODULE_ID,
+                FIVE_DIRECTIONS_LEGEND_MODULE_ID,
+                HERO_SCHOOLS_MODULE_ID,
+                SPIRIT_MODULE_ID,
+            ]
+            .map(RuleModuleId::new)
+            .to_vec(),
+        )
+        .unwrap();
+    let mut state = GameState::from_setup(&setup);
+    state.phase = Phase::ActiveEffects;
+    // 三張金牌的選牌分數高於三張一級牌，但只有後者能碎靈。
+    let cards =
+        [(Metal, 1), (Wood, 1), (Fire, 1), (Metal, 4), (Metal, 5)].map(|(element, level)| {
+            state
+                .card_instances
+                .iter()
+                .find(|card| {
+                    let def = state.card_def(card.instance).unwrap();
+                    def.element == element && def.level.value() == level
+                })
+                .unwrap()
+                .instance
+        });
+    *state.hand_mut(&p1).unwrap() = cards.to_vec();
+    state.spirits = [p2, p4]
+        .map(|player| PlayerSpirit {
+            player,
+            spirit: SpiritKind::Wood,
+            power: 6,
+        })
+        .to_vec();
+    state.hp[1].hp = 40;
+    let decision = decision_for_rollout(&state, &p1).unwrap();
+    let shatter = decision
+        .candidates
+        .iter()
+        .find(|candidate| {
+            matches!(&candidate.command, Command::PerformFormation { formation_id, .. }
+            if formation_id == "void-spirit-shattering")
+        })
+        .unwrap();
+    let score = super::score(&decision, shatter, |card| {
+        let def = state.card_def(card).unwrap();
+        (def.element, def.level.value() as i32)
+    });
+    assert!(score > super::scoring::WIN_VALUE / 2);
 }

@@ -31,10 +31,7 @@ const reuseExistingServer = !process.env.CI && process.env.PLAYWRIGHT_REUSE_SERV
 const testDir = process.env.FEWFC_TICKET22_MULTISESSION === '1'
   ? './tests/multisession'
   : './tests/e2e'
-const e2eServerCommand =
-  process.env.FEWFC_E2E_PREBUILT === "1"
-    ? "bun run test:e2e:server:built"
-    : "bun run test:e2e:server";
+const buildFlag = process.env.FEWFC_E2E_PREBUILT === "1" ? " --built" : ""
 
 export default defineConfig({
   testDir,
@@ -48,7 +45,7 @@ export default defineConfig({
   },
   webServer: {
     gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
-    command: e2eServerCommand,
+    command: `bun scripts/local-server.ts --e2e${buildFlag}`,
     url: `${baseURL}/login`,
     timeout: 360_000,
     reuseExistingServer,

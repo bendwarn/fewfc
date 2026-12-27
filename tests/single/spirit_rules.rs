@@ -1283,3 +1283,150 @@ fn four_summoned_spirits(
     }
     record
 }
+
+fn team_summon_setup() -> GameState {
+    use Element::*;
+    let mut state = team_spirit_state();
+    let own = vec![card(&state, Metal, 1), card(&state, Metal, 2)];
+    let other = [Wood, Water, Fire].map(|e| card(&state, e, 3));
+    state.deck = state
+        .card_instances
+        .iter()
+        .map(|entry| entry.instance)
+        .filter(|id| !own.contains(id) && !other.contains(id))
+        .collect();
+    *state.hand_mut(&PlayerId::new("p1")).unwrap() = own;
+    *state.hand_mut(&PlayerId::new("p4")).unwrap() = other.to_vec();
+    state.exposed_foreign_cards = other.to_vec();
+    state.spirits.push(PlayerSpirit {
+        player: PlayerId::new("p3"),
+        spirit: SpiritKind::Wood,
+        power: 6,
+    });
+    state
+}
+
+fn team_formation_score(game: &GameState, formation: &str) -> i32 {
+    use fewfc::application::computer_player::{decision_for, score};
+    let decision = decision_for(game, &PlayerId::new("p1")).unwrap();
+    let candidate = decision
+        .candidates
+        .iter()
+        .find(|c| {
+            matches!(&c.command, Command::PerformFormation { formation_id, .. }
+                if formation_id == formation)
+        })
+        .unwrap();
+    score(&decision, candidate, |card| {
+        let face = game.card_def(card).unwrap();
+        (face.element, face.level.value() as i32)
+    })
+}
+
+#[test]
+fn computer_prices_a_second_spirit_only_when_an_opponent_can_shatter() {
+    use fewfc::domain::RuleVersion;
+    let [p1, p2, p3, p4] = ["p1", "p2", "p3", "p4"].map(PlayerId::new);
+    let summon = |state: &GameState| team_formation_score(state, "metal-spirit-summoning");
+    for version in [RuleVersion::V5_16, RuleVersion::V5_17, RuleVersion::Test] {
+        let mut state = team_summon_setup();
+        state.rule_version = version;
+        let danger = summon(&state);
+        let teammate = state.spirits.pop().unwrap();
+        let single = summon(&state);
+        assert!(danger < single);
+        state.spirits.push(teammate);
+
+        // 兩名對手不能合湊三張。三張移到另一席後威脅恢復。
+        let hand = state.hand(&p4).unwrap().to_vec();
+        *state.hand_mut(&p4).unwrap() = hand[..2].to_vec();
+        *state.hand_mut(&p2).unwrap() = hand[2..].to_vec();
+        assert_eq!(summon(&state), single);
+        state.hand_mut(&p4).unwrap().clear();
+        *state.hand_mut(&p2).unwrap() = hand;
+        assert!(summon(&state) < single);
+        state.statuses.push(StatusEffect {
+            id: "skip".into(),
+            owner: StatusOwner::Player(p2.clone()),
+            kind: "CannotAct".into(),
+            value: None,
+            duration: StatusDuration::Permanent,
+        });
+        assert_eq!(summon(&state), single);
+        state.statuses.clear();
+        state
+            .formation_suppressions
+            .push(fewfc::domain::FormationSuppression {
+                source: p1.clone(),
+                target: p2.clone(),
+                formation_id: "void-spirit-shattering".into(),
+                expires_on_turn_number: state.turn_number + 1,
+                origin: fewfc::domain::MelodyExecutionOrigin::Echo,
+            });
+        assert_eq!(summon(&state), single);
+        state.formation_suppressions.clear();
+        // 原本已有相同精靈及靈力，重召不會增加持有者。
+        state.spirits.push(PlayerSpirit {
+            player: p1.clone(),
+            spirit: SpiritKind::Metal,
+            power: 2,
+        });
+        let replacement = summon(&state);
+        state.spirits.retain(|s| s.player != p3);
+        assert_eq!(summon(&state), replacement);
+    }
+}
+
+#[test]
+fn computer_estimates_shattering_without_peeking_at_hidden_levels() {
+    let mut state = team_summon_setup();
+    let p4 = PlayerId::new("p4");
+    let summon = |s: &GameState| team_formation_score(s, "metal-spirit-summoning");
+    let exposed = summon(&state);
+    state.exposed_foreign_cards.truncate(2);
+    let partial = summon(&state);
+    state.exposed_foreign_cards.clear();
+    let hidden = summon(&state);
+    let other = card(&state, Element::Fire, 5);
+    let index = state.deck.iter().position(|&c| c == other).unwrap();
+    state.deck[index] = state.hand(&p4).unwrap()[2];
+    state.hand_mut(&p4).unwrap()[2] = other;
+    assert_eq!(summon(&state), hidden);
+    state.exposed_foreign_cards = state.hand(&p4).unwrap().to_vec();
+    let safe = summon(&state);
+    assert!(
+        exposed < partial && partial < hidden && hidden < safe,
+        "{exposed} {partial} {hidden} {safe}"
+    );
+}
+
+#[test]
+fn computer_avoids_a_lethal_second_spirit_even_with_a_fully_charged_wood_spirit() {
+    use fewfc::application::computer_player::choose_command;
+    let mut state = team_summon_setup();
+    let p1 = PlayerId::new("p1");
+    state.hp[0].hp = 40;
+    let choice = choose_command(&state, &p1).unwrap();
+    assert!(
+        !matches!(&choice, Command::PerformFormation { formation_id, .. } if formation_id == "metal-spirit-summoning"),
+        "{choice:?}"
+    );
+    let danger = team_formation_score(&state, "metal-spirit-summoning");
+    // 對方若也有兩隻精靈且碎靈會讓對方先敗，召喚便不需負擔同樣的風險。
+    state.hp[0].hp = 41;
+    state.hp[1].hp = 40;
+    for player in ["p2", "p4"] {
+        state.spirits.push(PlayerSpirit {
+            player: PlayerId::new(player),
+            spirit: SpiritKind::Fire,
+            power: 2,
+        });
+    }
+    assert!(team_formation_score(&state, "metal-spirit-summoning") > danger);
+    let choice = choose_command(&state, &p1).unwrap();
+    assert!(
+        matches!(&choice, Command::PerformFormation { formation_id, .. }
+        if formation_id == "metal-spirit-summoning"),
+        "{choice:?}"
+    );
+}

@@ -22,6 +22,7 @@ const browserPath = process.env.PLAYWRIGHT_BROWSER_PATH
 
 export default defineConfig({
   testDir: './tests/browser-component',
+  outputDir: './test-results/browser-component',
   workers: 1,
   use: {
     baseURL: `http://127.0.0.1:${componentPort}`,

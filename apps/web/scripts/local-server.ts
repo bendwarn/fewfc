@@ -22,7 +22,7 @@ await withManagedServer(component ? 'component' : e2e ? 'e2e' : 'dev', async run
   }
   if (component) {
     process.env.APP_ENV = 'development'
-    await run(['bun', 'x', '--no-install', 'nuxi', 'dev', '--host', '127.0.0.1', '--port', String(httpPort)])
+    await run(['bun', '-b', 'run', 'nuxt', 'dev', '--host', '127.0.0.1', '--port', String(httpPort)])
     return
   }
   if (e2e) {
@@ -30,6 +30,7 @@ await withManagedServer(component ? 'component' : e2e ? 'e2e' : 'dev', async run
     if (!process.argv.includes('--built')) await run(['bun', 'run', 'build'])
     await run(['bun', 'run', 'db:migrate:local', '--persist-to', e2eStorageDirectory])
   }
+  // Wrangler 的本機代理需要 Node 的 undici dispatcher，見本機議題 #082。
   await run(['bun', 'x', '--no-install', 'wrangler', 'dev',
     '--port', String(httpPort), '--inspector-port', String(inspectorPort),
     '--var', `BETTER_AUTH_URL:http://localhost:${httpPort}`,

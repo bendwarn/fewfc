@@ -4,21 +4,15 @@
 
 ## 本機
 
-需 Rust 2024、rustup、Bun、pnpm。首次執行 `bun scripts/setup-worktree.ts`（Cloud Setup 和 Maintenance 加 `--cloud`），再到 `apps/web` 執行 `bun run dev`。
+需 Rust 2024、rustup、Node、Bun 1.5、pnpm。先跑 `bun scripts/setup-worktree.ts`（雲端加 `--cloud`），再到 `apps/web` 跑 `bun run dev`。
 
-用 sqlite3 唯讀查房。Bun 不支援 Miniflare 的 V8 格式，解碼需 Node.js。
+用 sqlite3 唯讀查房。Miniflare 的 V8 格式用 Node 解碼。
 
-## Storybook
+## Web 驗證與 Musea
 
-在 `apps/web` 用 `pnpm exec nuxt dev` 可開 `/_storybook/`。用 `bun run dev`（Wrangler）時另跑 `bun run storybook`。
+在 `apps/web` 跑 `pnpm exec vp run verify` 重現 CI。型別檢查用 `vp run typecheck`（Vize、tsrs）。腳本已局部啟用 `bun -b`，勿套用到 Wrangler 或整個驗證流程。
 
-從 `.storybook/preview` 匯入 `preview`，用 `preview.meta()` 和 `meta.story()` 寫情境。`parameters.nuxt.route` 設路由，`registerEndpoint` 模擬 API。
-
-```sh
-bun run typecheck
-bun run test:storybook
-bun run test:storybook:layout
-```
+`pnpm exec vp run musea` 開啟[畫廊](http://127.0.0.1:6006/__musea__/)。在 `stories/components/*.art.vue` 用 `<variant>` 寫情境、`definePlay` 驗收互動。用 `vp run test:musea` 跑情境與版面測試，`vp run build:musea` 建置畫廊。
 
 ## Cloudflare
 

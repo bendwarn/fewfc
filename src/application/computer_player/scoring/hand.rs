@@ -21,6 +21,41 @@ pub(super) struct HandComposition {
     material: i32,
 }
 
+pub(super) fn filling_chance(
+    held: usize,
+    required: usize,
+    draws: usize,
+    density: f64,
+    pool: Option<&[(Element, i32)]>,
+    matches: impl Fn((Element, i32)) -> bool,
+) -> f64 {
+    let missing = required.saturating_sub(held);
+    if missing == 0 {
+        return 1.0;
+    }
+    let remaining = pool.map(|pool| {
+        (
+            pool.iter().copied().filter(|&card| matches(card)).count(),
+            pool.len(),
+        )
+    });
+    let chance = |draw, found: usize| {
+        remaining.map_or(density, |(good, size)| {
+            good.saturating_sub(found) as f64 / (size - draw) as f64
+        })
+    };
+    // 由已知牌池不放回估算補牌，無法重建時採用平均密度。
+    let mut seen = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for draw in 0..draws.min(seen.len() - 1) {
+        for found in (1..=draw + 1).rev() {
+            seen[found] = seen[found] * (1.0 - chance(draw, found))
+                + seen[found - 1] * chance(draw, found - 1);
+        }
+        seen[0] *= 1.0 - chance(draw, 0);
+    }
+    seen[missing..].iter().sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +260,18 @@ impl HandComposition {
 }
 
 impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
+    pub(super) fn small_deck_pool(
+        &self,
+        owner: &PlayerId,
+        draws: usize,
+    ) -> Option<Vec<(Element, i32)>> {
+        let remaining = self.state?.deck_for(owner)?.len();
+        // 牌堆縮小時，公開棄牌對補牌機會的影響較大。
+        (draws > 0 && (draws..=24).contains(&remaining))
+            .then(|| self.visible_belief()?.deck_pool(owner))
+            .flatten()
+    }
+
     pub(super) fn visible_hand(&self, player: &PlayerId) -> (Vec<CardInstanceId>, i32) {
         self.view
             .hands
@@ -528,7 +575,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                         && !crate::rules::pouch::spirit_is_suppressed(state, self.player)
                         && crate::rules::spirit::turn_discard_charges(state, spirit.spirit, discard)
                     {
-                        self.spirit_power_change(self.player, 1)
+                        self.spirit_power_change(1)
                     } else {
                         0
                     }

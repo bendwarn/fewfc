@@ -1,29 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test'
-
-async function stackingAtOverlap(target: Locator, orbit: Locator) {
-  return await target.evaluate((targetElement, orbitElement) => {
-    const targetRect = targetElement.getBoundingClientRect()
-    const orbitRect = orbitElement.getBoundingClientRect()
-    const left = Math.max(targetRect.left, orbitRect.left)
-    const right = Math.min(targetRect.right, orbitRect.right)
-    const top = Math.max(targetRect.top, orbitRect.top)
-    const bottom = Math.min(targetRect.bottom, orbitRect.bottom)
-
-    if (left >= right || top >= bottom) {
-      return { overlaps: false, targetAboveOrbit: false }
-    }
-
-    const elements = document.elementsFromPoint(
-      left + (right - left) / 2,
-      top + (bottom - top) / 2,
-    )
-
-    return {
-      overlaps: true,
-      targetAboveOrbit: elements.indexOf(targetElement) < elements.indexOf(orbitElement),
-    }
-  }, await orbit.elementHandle())
-}
+import { expect, test } from '@playwright/test'
 
 test('landing layout keeps its hero readable without horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
@@ -45,17 +20,16 @@ test('landing layout keeps its hero readable without horizontal overflow', async
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('login hero copy stays above the decorative orbit when they overlap', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 720 })
+test('登入頁能切換建立帳號與登入表單', async ({ page }) => {
+  // 登入頁掛載後才查詢登入方式，避免在伺服器產生的按鈕尚未綁定事件前點擊。
+  const mounted = page.waitForRequest('**/api/auth-capabilities')
   await page.goto('/login')
-
-  const orbit = page.locator('.element-orbit')
-  for (const target of [
-    page.locator('.hero-copy h1'),
-    page.locator('.hero-description'),
-  ]) {
-    await expect(target).toBeVisible()
-    const stacking = await stackingAtOverlap(target, orbit)
-    expect(!stacking.overlaps || stacking.targetAboveOrbit).toBe(true)
-  }
+  await mounted
+  const name = page.getByLabel('玩家名稱')
+  await expect(page.getByRole('heading', { name: '登入對戰' })).toBeVisible()
+  await page.getByRole('button', { name: '還沒有帳號？建立帳號' }).click()
+  await expect(name).toBeVisible()
+  await page.getByRole('button', { name: '已經有帳號？返回登入' }).click()
+  await expect(name).toBeHidden()
+  await expect(page.getByRole('heading', { name: '登入對戰' })).toBeVisible()
 })

@@ -1,21 +1,38 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import ts from 'typescript'
+import { relative, resolve } from 'node:path'
+import { API } from 'tsrs/async'
+import * as ts from 'tsrs/ast'
 import { scripts } from '../package.json'
 
 const web = resolve(import.meta.dir, '..')
-const source = (path: string, text = readFileSync(resolve(web, path), 'utf8')) =>
-  ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+
+async function inspect<T>(
+  api: API,
+  path: string,
+  check: (file: ts.SourceFile) => T,
+  text?: string,
+) {
+  const filename = resolve(web, path)
+  await using file = await api.createSourceFile(filename, text ?? readFileSync(filename, 'utf8'))
+  return check(file.sourceFile)
+}
 
 test('nuxt-env selects the matching deploy file and keeps local defaults', () => {
   for (const name of ['build', 'postinstall', 'typecheck'] as const) {
     expect(scripts[name]).not.toMatch(/--dotenv|\.env\./)
   }
-  for (const env of ['staging', 'production'] as const) {
-    const args = scripts[`build:${env}`].split(/\s+/)
-    expect(args.filter(arg => arg.startsWith('--dotenv'))).toEqual(['--dotenv'])
-    expect(args[args.indexOf('--dotenv') + 1]).toBe(`.env.${env}`)
+  type DeployJob = { env: { APP_ENV: string }, steps: { run?: string }[] }
+  const workflow = readFileSync(resolve(web, '../../.github/workflows/ci-cd.yml'), 'utf8')
+  const { jobs } = Bun.YAML.parse(workflow) as { jobs: Record<string, DeployJob> }
+  for (const env of ['staging', 'production']) {
+    const job = jobs[`deploy-${env}`]!
+    expect(job.env.APP_ENV).toBe(env)
+    const commands = job.steps.map(step => step.run)
+    expect(commands).toContain(`bun validate-deploy-environment.ts ${env}`)
+    expect(commands.filter(command => command?.startsWith('bun run build'))).toEqual([
+      `bun run build --dotenv .env.${env}`,
+    ])
   }
 })
 
@@ -32,15 +49,18 @@ function guarded(file: ts.SourceFile) {
     && call.arguments[0].text === fn.parameters[0]?.name.getText(file)
 }
 
-test('dev-route-first guards test APIs before authentication or side effects', () => {
+test('dev-route-first guards test APIs before authentication or side effects', async () => {
+  await using api = new API()
   const paths = [...new Bun.Glob('server/api/**/*.ts').scanSync({ cwd: web })]
     .filter(path => /\/(test[-./]|local-game\.)/.test(path) && !path.endsWith('.test.ts'))
   expect(paths.length).toBeGreaterThan(0)
-  for (const path of paths) expect(guarded(source(path)), path).toBe(true)
-  expect(guarded(source('unsafe.ts', 'export default defineEventHandler(e => { read(e); requireDevelopment(e) })'))).toBe(false)
+  for (const path of paths) expect(await inspect(api, path, guarded), path).toBe(true)
+  const unsafe = 'export default defineEventHandler(e => { read(e); requireDevelopment(e) })'
+  expect(await inspect(api, 'unsafe.ts', guarded, unsafe)).toBe(false)
 })
 
 function violations(file: ts.SourceFile) {
+  const path = relative(web, file.fileName)
   const errors: string[] = []
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node)
@@ -51,27 +71,30 @@ function violations(file: ts.SourceFile) {
         : ts.isStringLiteral(fn.argumentExpression) ? fn.argumentExpression.text : ''
       if (['screenshot', 'toHaveScreenshot', 'boundingBox', 'toHaveCSS'].includes(name)
         || (name === 'random' && fn.expression.getText(file) === 'Math')) {
-        errors.push(`${file.fileName}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1} ${name}`)
+        errors.push(`${path}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1} ${name}`)
       }
     }
     if (ts.isForStatement(node) && node.incrementor && /\b\w*seed\w*\b/i.test(node.incrementor.getText(file))) {
-      errors.push(`${file.fileName} seed scan`)
+      errors.push(`${path} seed scan`)
     }
-    ts.forEachChild(node, visit)
+    node.forEachChild(visit)
   }
   visit(file)
   return errors
 }
 
-test('story-only-visuals and deterministic E2E fixtures', () => {
+test('story-only-visuals and deterministic E2E fixtures', async () => {
+  await using api = new API()
   const files = [...new Bun.Glob('tests/{e2e,multisession}/**/*.ts').scanSync({ cwd: web })]
   expect(files.length).toBeGreaterThan(0)
-  expect(files.flatMap(path => violations(source(path)))).toEqual([])
-  expect(violations(source('example.ts', `
+  const errors: string[] = []
+  for (const path of files) errors.push(...await inspect(api, path, violations))
+  expect(errors).toEqual([])
+  expect(await inspect(api, 'example.ts', violations, `
     // page.screenshot()
     await expect(page).toHaveScreenshot()
     for (let seed = 0; seed < 100; seed++) Math.random()
-  `))).toHaveLength(3)
+  `)).toEqual(['example.ts:3 toHaveScreenshot', 'example.ts seed scan', 'example.ts:4 random'])
 })
 
 test('wrangler-exports preserves SQLite namespaces in each environment', () => {

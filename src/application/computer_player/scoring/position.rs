@@ -226,7 +226,8 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             .sum::<i32>();
         let mut scores = TacticalScores {
             hand: hands + self.draw_supply(),
-            investment: pouches + spirits + professions + limited,
+            investment: pouches + spirits + professions + limited
+                - self.double_spirit_risk(&self.view.spirits),
             ..TacticalScores::default()
         };
         for shield in &self.view.shields {

@@ -1,5 +1,7 @@
 use super::{GOLDEN_CICADA_STATUS, Scoring, WATCH_FIRE_STATUS, WIN_VALUE};
-use crate::domain::{CardInstanceId, GameState, PlayerId, SpiritKind, SpiritSkill, TeamId};
+use crate::domain::{
+    CardInstanceId, GameState, PlayerId, PlayerSpirit, SpiritKind, SpiritSkill, TeamId,
+};
 use crate::rules::SpiritSkillEffect;
 use crate::rules::pouch::LURE_SPIRIT_STATUS;
 use crate::rules::spirit::{player_facing_effect, skill_cost, skills_for};
@@ -309,16 +311,14 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
         (8 + 2 * power.min(6) as i32 + skill_reserve + shared_fate) / availability
     }
 
-    pub(super) fn spirit_power_change(&self, owner: &PlayerId, change: i32) -> i32 {
+    pub(super) fn spirit_power_change(&self, change: i32) -> i32 {
         self.view
             .spirits
             .iter()
-            .find(|spirit| &spirit.player == owner)
+            .find(|spirit| &spirit.player == self.player)
             .map_or(0, |spirit| {
-                let before = spirit.power;
-                let after = before.saturating_add_signed(change).min(6);
-                self.spirit_reserve(owner, spirit.spirit, after)
-                    - self.spirit_reserve(owner, spirit.spirit, before)
+                let after = spirit.power.saturating_add_signed(change).min(6);
+                self.spirit_replacement(spirit.spirit, after)
             })
     }
 
@@ -333,7 +333,7 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
             .iter()
             .any(|spirit| &spirit.player == self.player && spirit.spirit == kind)
         {
-            self.spirit_power_change(self.player, 2)
+            self.spirit_power_change(2)
         } else {
             self.summon_value(kind)
         }
@@ -354,15 +354,30 @@ impl<'a, F: Fn(CardInstanceId) -> (crate::domain::Element, i32)> Scoring<'a, F> 
     }
 
     pub(super) fn spirit_replacement(&self, kind: SpiritKind, power: u32) -> i32 {
-        let previous = self
-            .view
-            .spirits
+        let owner = self.player;
+        let spirits = &self.view.spirits;
+        let previous = spirits
             .iter()
-            .find(|spirit| &spirit.player == self.player)
-            .map_or(0, |spirit| {
-                self.spirit_reserve(self.player, spirit.spirit, spirit.power)
+            .find(|s| &s.player == owner)
+            .map_or(0, |s| self.spirit_reserve(owner, s.spirit, s.power));
+        let change = self.spirit_reserve(owner, kind, power) - previous;
+        if !spirits
+            .iter()
+            .any(|s| &s.player != owner && self.ally(&s.player))
+        {
+            return change;
+        }
+        // 換靈、充能與耗盡靈力都只算風險差額，避免每次換靈重扣雙精靈的代價。
+        let mut after = spirits.clone();
+        after.retain(|s| &s.player != owner);
+        if power > 0 {
+            after.push(PlayerSpirit {
+                player: owner.clone(),
+                spirit: kind,
+                power,
             });
-        self.spirit_reserve(self.player, kind, power) - previous
+        }
+        change + self.double_spirit_risk(spirits) - self.double_spirit_risk(&after)
     }
 }
 
@@ -417,7 +432,7 @@ mod tests {
                 let scoring = Scoring::new(&decision, |_| (element, 1));
                 (
                     scoring.spirit_reserve(&player, kind, power),
-                    scoring.spirit_power_change(&player, -3),
+                    scoring.spirit_power_change(-3),
                 )
             };
             let (at_three, cost_at_three) = reserve(3);

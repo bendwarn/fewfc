@@ -3,7 +3,10 @@
   "files": [],
   "references": [
     {
-      "path": "./.nuxt/tsconfig.app.json"
+      "path": "./tsconfig.app.json"
+    },
+    {
+      "path": "./stories/tsconfig.json"
     },
     {
       "path": "./.nuxt/tsconfig.server.json"

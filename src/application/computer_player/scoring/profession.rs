@@ -1,4 +1,7 @@
-use super::{Scoring, hand::HandComposition};
+use super::{
+    Scoring,
+    hand::{HandComposition, filling_chance},
+};
 use crate::domain::{
     CardInstanceId, Command, Element, JianghuStateKind, PlayerId, ProfessionId, SpiritKind,
 };
@@ -372,7 +375,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             }
             jianghu::INK_SEEKER_ID | jianghu::BOOK_IMMORTAL_ID if revised && rival_ahead => {
                 let book = role == jianghu::BOOK_IMMORTAL_ID;
-                let pool = self.profession_draw_pool(owner, draws);
+                let pool = self.small_deck_pool(owner, draws);
                 let chance = |rank| {
                     filling_chance(
                         level_count(rank),
@@ -449,7 +452,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             }
             hero::WINDWALKER_ID if rival_ahead => self.cycle_reply(owner, hand, false),
             hero::IMMORTAL_ID if rival_ahead => {
-                let pool = self.profession_draw_pool(owner, draws);
+                let pool = self.small_deck_pool(owner, draws);
                 let same_level = |level, density| {
                     filling_chance(
                         level_count(level),
@@ -475,7 +478,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
                     .round() as i32
             }
             hero::SAINT_ID => {
-                let pool = self.profession_draw_pool(owner, draws);
+                let pool = self.small_deck_pool(owner, draws);
                 let light = filling_chance(
                     level_count(2) + level_count(4),
                     1,
@@ -508,7 +511,7 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             }
             jianghu::POISONER_ID | jianghu::POISON_SAINT_ID if rival_behind => {
                 let ongoing = self.poison_turns(next);
-                let pool = self.profession_draw_pool(owner, draws);
+                let pool = self.small_deck_pool(owner, draws);
                 let dart = filling_chance(
                     element_count(Element::Metal),
                     1,
@@ -544,14 +547,6 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
         };
         let readiness = 50 + reserve.clamp(0, 50);
         defence + protection + opportunity * readiness / 100
-    }
-
-    fn profession_draw_pool(&self, owner: &PlayerId, draws: usize) -> Option<Vec<(Element, i32)>> {
-        let remaining = self.state?.deck_for(owner)?.len();
-        // 牌堆縮小時，公開棄牌對補牌機會的影響較大。
-        (draws > 0 && (draws..=24).contains(&remaining))
-            .then(|| self.visible_belief()?.deck_pool(owner))
-            .flatten()
     }
 
     fn profession_attack_opportunity(&self, target: &PlayerId, points: i32) -> i32 {
@@ -602,41 +597,6 @@ impl<F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'_, F> {
             - self.health_loss(self.team_of(owner), after))
             / 3
     }
-}
-
-fn filling_chance(
-    held: usize,
-    required: usize,
-    draws: usize,
-    density: f64,
-    pool: Option<&[(Element, i32)]>,
-    matches: impl Fn((Element, i32)) -> bool,
-) -> f64 {
-    let missing = required.saturating_sub(held);
-    if missing == 0 {
-        return 1.0;
-    }
-    let remaining = pool.map(|pool| {
-        (
-            pool.iter().copied().filter(|&card| matches(card)).count(),
-            pool.len(),
-        )
-    });
-    let chance = |draw, found: usize| {
-        remaining.map_or(density, |(good, size)| {
-            good.saturating_sub(found) as f64 / (size - draw) as f64
-        })
-    };
-    // 由已知牌池不放回估算補牌，無法重建時採用平均密度。
-    let mut seen = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    for draw in 0..draws.min(seen.len() - 1) {
-        for found in (1..=draw + 1).rev() {
-            seen[found] = seen[found] * (1.0 - chance(draw, found))
-                + seen[found - 1] * chance(draw, found - 1);
-        }
-        seen[0] *= 1.0 - chance(draw, 0);
-    }
-    seen[missing..].iter().sum()
 }
 
 #[cfg(test)]

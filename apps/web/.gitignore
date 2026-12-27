@@ -6,7 +6,7 @@
 .cache
 .wrangler
 dist
-/storybook-static/
+/musea-static/
 worker/wasm/*.wasm
 public/fewfc.wasm
 

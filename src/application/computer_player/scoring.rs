@@ -28,6 +28,7 @@ mod hand;
 mod position;
 mod profession;
 mod schools;
+mod shattering;
 mod strategy;
 
 pub(super) use combat::DamageProgress;
@@ -344,21 +345,20 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             .sum()
     }
 
-    fn denied_turns(&self, player: &PlayerId, kind: &str) -> i32 {
+    fn next_action_turn(&self, player: &PlayerId) -> Option<u64> {
         let order = &self.view.turn_order;
-        let Some(current) = self
-            .view
-            .current_player
-            .as_ref()
-            .and_then(|id| order.iter().position(|seat| seat == id))
-        else {
-            return 0;
-        };
-        let Some(target) = order.iter().position(|seat| seat == player) else {
-            return 0;
-        };
+        let current = self.view.current_player.as_ref()?;
+        let current = order.iter().position(|seat| seat == current)?;
+        let target = order.iter().position(|seat| seat == player)?;
         let distance = (target + order.len() - current) % order.len();
-        let first = self.view.turn_number + distance as u64;
+        Some(self.view.turn_number + distance as u64)
+    }
+
+    fn denied_turns(&self, player: &PlayerId, kind: &str) -> i32 {
+        let Some(first) = self.next_action_turn(player) else {
+            return 0;
+        };
+        let order = &self.view.turn_order;
         self.view
             .statuses
             .iter()
@@ -533,7 +533,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
                 RuleConsequence::Cost { cost, .. } => match cost {
                     ActionCost::DiscardSelectedCards => -self.hand_payment(cards),
                     ActionCost::SpendSpiritPower { amount } => {
-                        self.spirit_power_change(self.player, -(*amount as i32))
+                        self.spirit_power_change(-(*amount as i32))
                     }
                     ActionCost::LoseHp { amount } => self.damage_to_team(self.team, *amount),
                     // 選用棄牌與它換到的迴響在延遲收益一起估值。
@@ -797,23 +797,7 @@ impl<'a, F: Fn(CardInstanceId) -> (Element, i32)> Scoring<'a, F> {
             }
             ResolveMelodyMainEffect => self.melody_value(formation),
             BeginChainChoice => 26,
-            ShatterSpirits => {
-                self.damage_for_each_team(20, |player| {
-                    !self.sword_guards(player)
-                        && self
-                            .view
-                            .spirits
-                            .iter()
-                            .any(|spirit| &spirit.player == player)
-                }) + self
-                    .view
-                    .spirits
-                    .iter()
-                    .map(|spirit| {
-                        self.side(&spirit.player) * self.spirit_power_change(&spirit.player, -2)
-                    })
-                    .sum::<i32>()
-            }
+            ShatterSpirits => self.shattering_value(self.player, &self.view.spirits),
             BreakStars => 12 * (self.star_count(self.opponent) - self.star_count(self.team)),
             DamageEachTeamBy15 => {
                 if self.hp(self.team) <= 15 {
